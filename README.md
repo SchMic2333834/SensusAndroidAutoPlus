@@ -30,7 +30,7 @@ Instead of injecting a DLL into `DIMManager.exe`, this fork drives the HUD over 
 
 - **Dynamic slot discovery & verification:** Passively scans `UI_FUNCDB_QUEUE_FUNCTION_00..39`, reads `UICommonLib.dll`'s shared-memory server registry, and verifies the slot with read-only 0-arg getters (`Get_HUDStatus`, `Get_DIMScreenSize`, `IsDIMConnected`) before sending any TbT frame.
 - **Safety rules:** Never writes to a hardcoded slot, never resets `OFF_SYNC` while `syncWord == 2` (`DoAction` active), and releases pending queue state in the crash handler (`hud_crash_release()`).
-- **Live HUD lane guidance (`hud_lanes`):** Maps Android Auto's lane recommendations into `TbTPic_LaneInfo` (white available arrows + cyan recommended arrows), updating smoothly mid-approach.
+- **HUD lane guidance (`hud_lanes`, default `0`):** Maps Android Auto's lane recommendations into `TbTPic_LaneInfo` (white available arrows + cyan recommended arrows), updating smoothly mid-approach. Defaulted off because IHU 3.0's `GetHeadUpDisplay = 2` (`DIMTbT_LHUD.symb`) has no native HUD lane bar (lanes render on the DIM only); kept available for newer V43X HUD units.
 - **Directional merges:** Separates `MERGE_LEFT` (slight left) and `MERGE_RIGHT` (slight right) from unspecified merges (straight-up arrow instead of hiding the arrow).
 - **Smart 20-character HUD text (`hud_short_text`):** Volvo's HUD ECU reads only a single narrow text field (`itemID 8`). The formatter strips noise (`vers `, ` / ...`), compacts distance (`1,7km`), abbreviates prefixes (`Autoroute ` → `A-`, `Sortie ` → `S`, `Saint-` → `St-`), drops redundant street-type prefixes (`Rue`/`Boul.`/`Av.`) only when over 20 UTF-8 codepoints, and prefers exit/route tokens (`S36`, `A-70`, `QC-372`) over long trailing street names.
 - **Reliable rendering & cleanup:** Tightened switch delay (`hud_switch_ms`, default `1800 ms`), fresh re-guide on any maneuver change (direction, merge side, exit angle, road name, lanes, or upward distance jump `> +50 m`), seamless 60 s background self-heal, retry on failed queue calls, and full reaping of superseded `TbTPicMng` slots.
@@ -44,10 +44,11 @@ Instead of injecting a DLL into `DIMManager.exe`, this fork drives the HUD over 
   - `Ultra` (2): immediate drag release (0 ms), skips renderer queue backlog, yields DIM decode briefly during active touches, lowers minimum wireless `unacked` frames
 - **Fast DIM decode (`dim_skip_deblock`):** Skips FFmpeg's H.264 deblocking loop filter on IHU 3.0 live DIM map to reduce CPU load (faster, slightly softer).
 - **Reduced UI overhead:** 10 ms touch tick with skipped redundant Qt redraws when using the hardware video plane.
-- **Scrollable Advanced page** exposing `Latency mode`, `Fast DIM decode`, `DIM theme`, `Live map DPI`, `Hide AA clock`, `Wi-Fi AAC audio`, `Phone bars`, `HUD lane guidance`, `Compact HUD text`, and `Sensus DIM media`.
+- **Scrollable Advanced page** exposing `Latency mode`, `Fast DIM decode`, `DIM theme`, `Live map DPI`, `Hide AA clock`, `Wi-Fi AAC audio`, `Phone bars`, `HUD lane guidance`, `Compact HUD text`, `Sensus DIM media`, and `Sensus DIM nav`.
 
-### 3. Native Sensus DIM Media Banner Suppression
+### 3. Native Sensus DIM Media & Turn-by-Turn Card Suppression
 - Suppresses Sensus's native `QVICIFBuiltInDIM::RequestSetNowPlayingInfo` popup while Live Map is active (`dim_media_banner = 0` by default) so album/song popups no longer block the live AA map on the DIM.
+- Hides Sensus's redundant stock-nav DIM turn-by-turn card by default (`dim_tbt_mode = 1`, **HUD only**) while keeping HUD text (`itemID 8`) and HUD pictographs (`itemID 9/10`, `0x2A`/`0x2C`), taking effect live.
 - Also skips unused `lanes*.bmp` rendering on IHU 3.0, saving extra CPU.
 - **Car setting tip:** Make sure Sensus's own **Settings → My Car → Displays → Driver Display Information** is set to **Show Map**.
 
@@ -58,10 +59,11 @@ New settings added in this fork (all configurable via `settings.txt` and, except
 | Setting | Default | Range | Description |
 |---|---:|---|---|
 | `hud_guidance` | `0` | `0`, `1`, `2` | `0` Off, `1` Q-Test (parked test, never saved), `2` Queue (live HUD) |
-| `hud_lanes` | `1` | `0`–`1` | Show lane guidance arrows under the HUD turn arrow |
+| `hud_lanes` | `0` | `0`–`1` | Show lane guidance arrows under the HUD turn arrow (off by default: IHU 3.0 `GetHeadUpDisplay = 2` has no HUD lane bar; kept for V43X HUD units) |
 | `hud_short_text` | `1` | `0`–`1` | Smart 20-codepoint shortening for `itemID 8` on the HUD |
 | `hud_switch_ms` | `1800` | `1000`–`4000` | Wait time (ms) after `q_guide` before switching the HUD arrow (`settings.txt` only) |
 | `dim_media_banner` | `0` | `0`–`1` | `0` suppress native Sensus media popup over Live Map; `1` allow |
+| `dim_tbt_mode` | `1` | `0`–`2` | Sensus DIM stock-nav TbT card (applies live): `1` HUD only (clears DIM items `1`–`6`, keeps HUD `itemID 8` + `9`/`10`), `2` No text (empties DIM `itemID 1/2/3`), `0` Show |
 | `latency_mode` | `1` | `0`–`2` | IHU 3.0 latency mode: `0` Standard, `1` Low lag, `2` Ultra |
 | `dim_skip_deblock` | `0` | `0`–`1` | Skip FFmpeg H.264 deblocking filter on IHU 3.0 live DIM map |
 | `map_theme` | `0` | `0`–`2` | DIM map theme: `0` Auto, `1` Light, `2` Dark |

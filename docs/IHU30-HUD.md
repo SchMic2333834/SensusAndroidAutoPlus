@@ -35,7 +35,9 @@ Before sending any `TbT` write, `q_open()` runs:
 
 ## 3. HUD Lane Guidance (`TbTPic_LaneInfo`)
 
-When `hud_lanes = 1` (default), `q_guide()` populates the 5th by-value object (`TbTPic_LaneInfo`) in `DimTbTCreatePicture` (`funcID 0x000D`) while leaving `ThreeImagesArea` (words `85..149`) untouched:
+Defaulted **off (`hud_lanes = 0`)** on IHU 3.0: on-car testing and `DIMManager.exe` inspection confirmed that IHU 3.0 (`GetHeadUpDisplay = 2`) only bundles `DIMTbT.symb` and `DIMTbT_LHUD.symb` (no `DIMTbT_HUD-V43X.symb`), and factory Sensus navigation on this HUD model does not display a HUD lane bar — lanes render on the DIM only. The toggle remains in settings for newer V43X HUD units.
+
+When `hud_lanes = 1`, `q_guide()` populates the 5th by-value object (`TbTPic_LaneInfo`) in `DimTbTCreatePicture` (`funcID 0x000D`) while leaving `ThreeImagesArea` (words `85..149`) untouched:
 
 | Word offset | Field | Meaning |
 |---:|---|---|
@@ -91,7 +93,21 @@ Examples:
 
 ---
 
-## 7. USB Diagnostics (`dump_hud.txt`)
+## 7. Sensus DIM Stock-Nav Card Control (`dim_tbt_mode`)
+
+Because Android Auto already renders turn-by-turn cards on the live DIM map, `dim_tbt_mode` (**Advanced → Sensus DIM nav**) hides Sensus's redundant stock-nav TbT card while preserving the windshield HUD. Changes apply live via `dim_tbt != q_last_dim_tbt` in `hud_thread()`:
+
+| Value | Label | `itemID 1/2/3` text | `itemID` type array | Effect |
+|---:|---|---|---|---|
+| `1` | `HUD only` *(default)* | Emptied | `IT_TYPE_HUD_ONLY` / `IT_TYPE_HUD_NEUTRAL` | Zeroes DIM items `1..6` while keeping HUD text (`itemID 8`, type `1`) and HUD pictographs (`itemID 9/10`, `0x2A`/`0x2C`). |
+| `2` | `No text` | Emptied | `IT_TYPE_ARROW` / `IT_TYPE_NEUTRAL` | Empties DIM text (`NAME_NEXT`, `NAME_DIST`, `NAME_ROAD`) while leaving DIM item types unchanged. |
+| `0` | `Show` | Populated (`Next:`, distance, road) | `IT_TYPE_ARROW` / `IT_TYPE_NEUTRAL` | Original behavior showing the stock Sensus DIM card alongside the HUD. |
+
+In `DIMManager.exe`, `TbTPic_Check` validates `(routeSeqNo, crossNo)` in the read-table rather than requiring individual DIM `itemID`s, so zeroing `itemID 1..6` while keeping `itemID 8..10` passes the display gate cleanly.
+
+---
+
+## 8. USB Diagnostics (`dump_hud.txt`)
 
 Normally, `src/log.c` treats USB sticks as read-only (except importing `settings.txt` and optional certificates). Placing an empty `AAProdigy\dump_hud.txt` file on a FAT32 USB stick triggers an opt-in diagnostic export containing:
 - `hud_diag.txt` — current HUD state, slot numbers, verification values

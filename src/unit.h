@@ -81,10 +81,11 @@ typedef struct {
   int car_position;                                    /* 1: the phone is offered the position from the car's own GPS (an IHU 3.2). 0, as it comes: the phone uses its own */
   int dim_fast;                                        /* 1: skip FFmpeg H.264 deblocking loop filter on IHU 3.0 (0: off) */
   int latency_mode;                                    /* IHU 3.0 latency mode: 0 standard, 1 low lag, 2 ultra */
-  int hud_lanes;                                       /* 1: show lane guidance on HUD via TbTPic_LaneInfo (default 1) */
+  int hud_lanes;                                       /* 1: show lane guidance on HUD via TbTPic_LaneInfo (default 0; IHU 3.0 GetHeadUpDisplay=2 has no HUD lane bar) */
   int hud_short_text;                                  /* 1: smart 20-char HUD street name formatting (default 1) */
   int dim_media_banner;                                /* 0: suppress native Sensus DIM media banner while Live Map is active (default 0); 1: allow */
   int hud_switch_ms;                                   /* ms to wait after q_guide before switching HUD arrow (1000..4000, default 1800) */
+  int dim_tbt_mode;                                    /* Sensus DIM stock-nav TbT card: 0 show, 1 HUD only (default), 2 hide DIM text only */
 } settings;
 extern settings g_set;
 void settings_load(void);

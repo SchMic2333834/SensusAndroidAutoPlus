@@ -215,7 +215,9 @@ static const DWORD CLEAR[] = {
 #define ITEMS 10
 static const DWORD IT_ID[16]           = { 1,2,3,4,5,6,7,8,9,10, 0,0,0,0,0,0 };
 static const DWORD IT_TYPE_ARROW[16]   = { 1,1,1,0x21,0x26,0x27,0,1,0x2A,0x2C, 0,0,0,0,0,0 };
-static const DWORD IT_TYPE_NEUTRAL[16] = { 1,1,1,0,0,0,0,1,0,0, 0,0,0,0,0,0 };
+static const DWORD IT_TYPE_NEUTRAL[16]     = { 1,1,1,0,0,0,0,1,0,0,       0,0,0,0,0,0 };
+static const DWORD IT_TYPE_HUD_ONLY[16]    = { 0,0,0,0,0,0,0,1,0x2A,0x2C, 0,0,0,0,0,0 };
+static const DWORD IT_TYPE_HUD_NEUTRAL[16] = { 0,0,0,0,0,0,0,1,0,0,       0,0,0,0,0,0 };
 static const DWORD IT_ALIGN[16]        = { 0,0,0,1,1,1,1,1,1,1, 0,0,0,0,0,0 };
 static const DWORD IT_TRUN[16]         = { 1,1,1,1,1,1,1,1,1,1, 0,0,0,0,0,0 };
 #define NAME_NEXT 0
@@ -1167,9 +1169,11 @@ static int q_tbt(const char *dist, const char *road, const DWORD *it_type, DWORD
   int len[16], i, w = 0;
 
   memset(len, 0, sizeof len);
-  len[NAME_NEXT] = utf8_to_u16(names16[NAME_NEXT], 180, "Next:");
-  len[NAME_DIST] = utf8_to_u16(names16[NAME_DIST], 180, dist);
-  len[NAME_ROAD] = utf8_to_u16(names16[NAME_ROAD], 180, road);
+  if (g_set.dim_tbt_mode == 0) {
+    len[NAME_NEXT] = utf8_to_u16(names16[NAME_NEXT], 180, "Next:");
+    len[NAME_DIST] = utf8_to_u16(names16[NAME_DIST], 180, dist);
+    len[NAME_ROAD] = utf8_to_u16(names16[NAME_ROAD], 180, road);
+  }
   if (combined) {
     if (g_set.hud_short_text) format_hud_text(both, sizeof both, dist, road);
     else fmt(both, sizeof both, "%s%s%s", dist, (dist[0] && road[0]) ? " " : "", road);
@@ -1197,10 +1201,12 @@ static int q_tbt(const char *dist, const char *road, const DWORD *it_type, DWORD
   return q_inject(a, (DWORD)w);
 }
 
-static int q_arrow(const char *dist, const char *road, DWORD seq)                  { return q_tbt(dist, road, IT_TYPE_ARROW, HUD_CROSS, HUD_AMB_ARROW, 1, seq); }
-static int q_far(const char *dist, const char *road, DWORD seq)                    { return q_tbt(dist, road, IT_TYPE_ARROW, HUD_CROSS, HUD_AMB_HIDE, 0, seq); }
-static int q_hide(const char *dist, const char *road, int combined, DWORD seq)     { return q_tbt(dist, road, IT_TYPE_ARROW, HUD_CROSS, HUD_AMB_HIDE, combined, seq); }
-static int q_neutral(const char *dist, const char *road, int combined)             { return q_tbt(dist, road, IT_TYPE_NEUTRAL, 0xFFFFFFFFu, HUD_AMB_ARROW, combined, HUD_ROUTE); }
+static const DWORD *q_arrow_types(void)   { return g_set.dim_tbt_mode == 1 ? IT_TYPE_HUD_ONLY    : IT_TYPE_ARROW; }
+static const DWORD *q_neutral_types(void) { return g_set.dim_tbt_mode == 1 ? IT_TYPE_HUD_NEUTRAL : IT_TYPE_NEUTRAL; }
+static int q_arrow(const char *dist, const char *road, DWORD seq)                  { return q_tbt(dist, road, q_arrow_types(), HUD_CROSS, HUD_AMB_ARROW, 1, seq); }
+static int q_far(const char *dist, const char *road, DWORD seq)                    { return q_tbt(dist, road, q_arrow_types(), HUD_CROSS, HUD_AMB_HIDE, 0, seq); }
+static int q_hide(const char *dist, const char *road, int combined, DWORD seq)     { return q_tbt(dist, road, q_arrow_types(), HUD_CROSS, HUD_AMB_HIDE, combined, seq); }
+static int q_neutral(const char *dist, const char *road, int combined)             { return q_tbt(dist, road, q_neutral_types(), 0xFFFFFFFFu, HUD_AMB_ARROW, combined, HUD_ROUTE); }
 
 static int  cm_kind, cm_near;
 static DWORD cm_seq;
@@ -1281,7 +1287,7 @@ static DWORD hud_thread(void *unused)
 {
   static ui_state u;
   static char q_last_road[176], q_last_lanes[64], hud_preview[240];
-  int q_last_sign = -1, q_last_merge_side = -1, q_last_exit_angle = -1, q_last_dist_m = -1, q_last_short_text = -1;
+  int q_last_sign = -1, q_last_merge_side = -1, q_last_exit_angle = -1, q_last_dist_m = -1, q_last_short_text = -1, q_last_dim_tbt = -1;
   int q_pending = 0, q_reap_armed = 0, q_end_pending = 0, q_need_guide = 0;
   DWORD q_pend_seq = HUD_ROUTE, q_guide_at = 0, q_frame_at = 0, q_switch_at = 0;
   DWORD q_reap_arg = 0, q_end_at = 0, q_last_guide_ok = 0, q_retry_at = 0;
@@ -1382,7 +1388,8 @@ static DWORD hud_thread(void *unused)
     if (!g_set.hud_lanes) lanes_s = "";
     int dist_m = parse_dist_m(dist_s);
     int short_text = g_set.hud_short_text != 0;
-    int text_changed = !str_eq(dist_s, cm_dist) || !str_eq(road_s, cm_road) || short_text != q_last_short_text;
+    int dim_tbt = g_set.dim_tbt_mode;
+    int text_changed = !str_eq(dist_s, cm_dist) || !str_eq(road_s, cm_road) || short_text != q_last_short_text || dim_tbt != q_last_dim_tbt;
     int near = 1;                                      /* show HUD arrow at all distances on IHU 3.0 */
 
     if (q_reap_armed && now - q_switch_at >= HUD_REAP_MS) {
@@ -1484,6 +1491,7 @@ static DWORD hud_thread(void *unused)
     }
 
     q_last_short_text = short_text;
+    q_last_dim_tbt = dim_tbt;
     if (dist_m >= 0) q_last_dist_m = dist_m;
   }
   return 0;

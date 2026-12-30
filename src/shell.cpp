@@ -207,6 +207,7 @@ public:
     case 37: g_set.hud_lanes = v != 0; break;
     case 38: g_set.hud_short_text = v != 0; break;
     case 39: g_set.dim_media_banner = v != 0; break;
+    case 40: if (v < 0 || v > 2) return; g_set.dim_tbt_mode = v; break;
     case 24: g_set.turn_pictures = v != 0; break;      /* roundabouts with the navigation app's own picture; at the next connection */
     case 23: if (v < 50 || v > 300) return; g_set.voice_volume = v; break;      /* at once: the next sample is that loud */
     case 22: g_set.guidance_source = v != 0; guide_dare(); guide_start(); break;      /* speech on the car's own source for directions; chosen anew, a try that ended badly is forgotten */
@@ -479,7 +480,7 @@ private:
     set("version", APP_VERSION);
     set("mapSong", g_set.map_song); set("songAlone", g_set.song_alone);
     set("mapTheme", g_set.map_theme); set("dimFast", g_set.dim_fast); set("latencyMode", g_set.latency_mode); set("liveMapDpi", g_set.live_dpi); set("hideClock", g_set.hide_clock); set("wifiAac", g_set.wifi_aac); set("uiTheme", g_set.ui_theme);
-    set("hudLanes", g_set.hud_lanes); set("hudShortText", g_set.hud_short_text); set("dimMediaBanner", g_set.dim_media_banner);
+    set("hudLanes", g_set.hud_lanes); set("hudShortText", g_set.hud_short_text); set("dimMediaBanner", g_set.dim_media_banner); set("dimTbtMode", g_set.dim_tbt_mode);
   }
 
   void watch()

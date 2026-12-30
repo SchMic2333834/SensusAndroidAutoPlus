@@ -1,7 +1,7 @@
 /* settings.c - data\settings.txt: lines "name = value". The same file on a USB stick, in the folder AAProdigy, is taken over. */
 #include "unit.h"
 
-settings g_set = { 720, 30, 100, 1, 0, 0, 4, 0, 1, 1, 0, 748, 856, 1, 2, 0, 240, 1, "", "", 0, 1, 1, 0, 0, 0, 0, 1, 20, 140, 0, 0, 0, 1, -1, -1, -1, 0, 0, 175, 0, 0, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1800 };
+settings g_set = { 720, 30, 100, 1, 0, 0, 4, 0, 1, 1, 0, 748, 856, 1, 2, 0, 240, 1, "", "", 0, 1, 1, 0, 0, 0, 0, 1, 20, 140, 0, 0, 0, 1, -1, -1, -1, 0, 0, 175, 0, 0, 3, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1800, 1 };
 static const struct { const char *name; int *at, from, to; } all[] = {
   { "map_song", &g_set.map_song, 0, 1 }, { "song_alone", &g_set.song_alone, 0, 1 }, { "car_position", &g_set.car_position, 0, 1 }, { "hud_guidance", &g_set.hud_guidance, 0, 2 },
   { "resolution", &g_set.resolution, 480, 1080 }, { "fps", &g_set.fps, 30, 60 }, { "size", &g_set.size, 60, 180 }, { "microphone", &g_set.mic, 0, 1 },
@@ -15,7 +15,8 @@ static const struct { const char *name; int *at, from, to; } all[] = {
   { "live_map_width", &g_set.live_w, 0, 3840 }, { "live_map_height", &g_set.live_h, 0, 3840 }, { "live_map_fill", &g_set.live_fill, 0, 1 }, { "guidance_source", &g_set.guidance_source, 0, 1 }, { "voice_volume", &g_set.voice_volume, 50, 300 }, { "turn_pictures", &g_set.turn_pictures, 0, 1 },
   { "dim_skip_deblock", &g_set.dim_fast, 0, 1 }, { "latency_mode", &g_set.latency_mode, 0, 2 },
   { "hud_lanes", &g_set.hud_lanes, 0, 1 }, { "hud_short_text", &g_set.hud_short_text, 0, 1 },
-  { "dim_media_banner", &g_set.dim_media_banner, 0, 1 }, { "hud_switch_ms", &g_set.hud_switch_ms, 1000, 4000 } };
+  { "dim_media_banner", &g_set.dim_media_banner, 0, 1 }, { "hud_switch_ms", &g_set.hud_switch_ms, 1000, 4000 },
+  { "dim_tbt_mode", &g_set.dim_tbt_mode, 0, 2 } };
 #define COUNT (int)(sizeof all / sizeof *all)
 
 static lock lk;
