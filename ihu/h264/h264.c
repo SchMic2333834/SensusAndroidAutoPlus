@@ -249,6 +249,8 @@ static AVCodecContext *ctx;
 static AVFrame *shown;
 static AVPacket *packet;
 static int dead;
+static int fast_decode;
+void h264_set_fast(int fast) { fast_decode = fast != 0; }
 #if ARCH_ARM
 static int place[32];
 #else
@@ -267,6 +269,7 @@ int h264_open(void)
   ctx->pix_fmt = ctx->sw_pix_fmt = AV_PIX_FMT_NONE; ctx->thread_count = 1;
   ctx->flags = AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_OUTPUT_CORRUPT;     /* what is whole is decided here, not by the way the stream began */
   ctx->err_recognition = AV_EF_EXPLODE;
+  if (fast_decode) ctx->skip_loop_filter = AVDISCARD_ALL;
   H264Context *h = ctx->priv_data;
   h->x264_build = -1; h->noref_gray = 1; h->enable_er = 0;
   if (h264_mark(place) || ff_h264_decoder.init(ctx) < 0) { h264_close(); return 0; }

@@ -307,7 +307,7 @@ static int wanted(view *v, const ui_state *u)          /* 1: the turn, 2: the so
 {
   wchar_t w[320];
   memset(v, 0, sizeof *v);
-  if (!g_set.display || u->stage != AA_RUNNING) return 0;
+  if (!g_set.display || (g_set.map == MAP_LIVE && !g_set.dim_media_banner) || u->stage != AA_RUNNING) return 0;
   int map = g_set.map && map_file[0];
   if (g_set.display == 2 && u->guiding) {
     int sign = u->sign > 0 && u->sign < AA_SIGNS ? u->sign : 0;      /* 0: the phone does not say which, and a wrong arrow is worse than none */

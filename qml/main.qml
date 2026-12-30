@@ -82,7 +82,7 @@ Item {
         command(12, 3); askAnew();
     }
     function askAnew() { asking = connected ? 2 : 0; }      // the phone is told these things once, at the start
-    function connectAnew() { asking = 0; leaf = 0; command(1, 0); if (pages) command(13, 0); }
+    function connectAnew() { asking = 0; advanced = false; leaf = 0; command(1, 0); if (pages) command(13, 0); }
     function step(n) { dpiNew = Math.max(60, Math.min(400, dpiNew + n)); }
     property int night0: 0                         // the colours of Android Auto itself, not of these pages
     property int mic: 1
@@ -95,6 +95,13 @@ Item {
     property int mapView: -1                       // what the car has the driver display show, 2 is taken for the map, -1: not known
     property int map: 0                            // a small map on the driver display, 1: when no route runs, 2: always, 3: a live one
     property int mapSong: 0                        // 1: the song is below that live map
+    property int mapTheme: 0                       // 0: follow theme/AA, 1: light, 2: dark
+    property int dimFast: 0                        // 1: skip FFmpeg deblocking on IHU 3.0
+    property int latencyMode: 1                    // 0: standard, 1: low lag, 2: ultra
+    property int liveMapDpi: 140                   // 80..240
+    property int hideClock: 0                      // 1: hide AA clock on main screen
+    property int wifiAac: 1                        // 1: AAC audio over Wi-Fi
+    property int uiTheme: 3                        // 0: off, 1: on connect, 3: auto
     property int songAlone: 0                      // 1: and no map, the song alone
     property int songRoom: 0                       // 1: the phone that is connected keeps its map above the song's place
     property int side: 0                           // the settings' two pages. 0: the center screen, 1: the driver display
@@ -102,7 +109,11 @@ Item {
     property int mapWidth: 0                        // the live map's picture in a size of its own, for a driver display theme that shows more; 0: 640x480
     property int mapHeight: 0
     property int turnCard: 1                        // the next turn on the live map: 0 our card, 1 the one the phone draws itself
-    property int hudGuidance: 0                     // 1: the next turn on the windscreen's head-up display, in a car that has one
+    property int hudGuidance: 0                     // 0: off, 1: Q-Test, 2: Queue (live HUD via FunctionDB)
+    property string hudStatus: ""                   // diagnostic status for the head-up display toggle
+    property int hudLanes: 1                        // 1: show lane guidance on HUD
+    property int hudShortText: 1                    // 1: shorten long street names on HUD
+    property int dimMediaBanner: 0                  // 0: suppress native Sensus DIM media popup over live map
     property int carPosition: 0                     // 1: the phone is offered the position from the car's own GPS; not on an IHU 3.0
     property int turnPictures: 1                    // 1: a roundabout is shown with the navigation app's own picture
     property int voiceVolume: 175                   // how loud directions and the assistant are beside the music, in percent of how the phone sends them
@@ -374,7 +385,11 @@ Item {
                     objectName: "turnCard"; visible: rows.mapped; width: parent.width; height: 88
                     Choice { width: parent.width; height: 88; name: "Turn by turn"; values: [0, 1]; texts: ["Ours", "App's"]; now: plane.turnCard; onPicked: plane.command(25, value) }
                 }
-                Flip { objectName: "hudGuidance"; width: parent.width; height: 100; name: "Head-up display"; hint: "The next turn, in a car that has one"; now: plane.hudGuidance; onPicked: plane.command(29, value) }
+                Card {
+                    objectName: "hudGuidance"; width: parent.width; height: 116
+                    Choice { width: parent.width; height: 78; name: "Head-up display"; values: [0, 2, 1]; texts: ["Off", "Queue", "Q-Test"]; now: plane.hudGuidance; onPicked: plane.command(29, value) }
+                    Text { x: 24; y: 78; width: parent.width - 48; elide: Text.ElideRight; color: plane.soft; font.pixelSize: 22; text: plane.hudStatus !== "" ? plane.hudStatus : "Queue: live Android Auto | Q-Test: parked arrow test" }
+                }
             }
         }
 
@@ -416,6 +431,7 @@ Item {
 
     // ---- a question over all of it ----
     Item {
+        z: 10
         visible: page.visible && plane.asking > 0
         x: plane.safeX; y: plane.safeY; width: plane.safeWidth; height: plane.safeHeight
         Rectangle { anchors.fill: parent; color: "black"; opacity: 0.6 }
@@ -457,46 +473,72 @@ Item {
         x: plane.safeX; y: plane.safeY; width: plane.safeWidth; height: plane.safeHeight
         Rectangle { anchors.fill: parent; color: plane.back }
         MouseArea { anchors.fill: parent }     // nothing leaks through to the page behind
-        Column {
-            objectName: "advancedRows"
-            x: 24; y: 20; width: parent.width - 48; spacing: 14
-            Item {
-                width: parent.width; height: 60
-                Press { width: 120; height: 60; label: "Back"; onHit: plane.advanced = false }
-                Text { anchors { left: parent.left; leftMargin: 140; verticalCenter: parent.verticalCenter } text: "Advanced"; color: plane.ink; font.pixelSize: 38 }
-            }
-            Step { objectName: "picturesAhead"; width: parent.width; height: 100; name: "Frames ahead (cable)"; hint: "Fewer: quicker to the touch. More: smoother."; now: plane.picturesAhead; lo: 1; hi: 12; onPicked: plane.command(17, value) }
-            Slide { objectName: "voiceVolume"; width: parent.width; height: 100; name: "Voice volume"; hint: "Directions, assistant"; now: plane.voiceVolume; lo: 50; hi: 300; by: 5; onPicked: plane.command(23, value) }
-            Card {
-                objectName: "voiceSource"; visible: plane.oldUnit30 === 0
-                width: parent.width; height: 88
-                Choice { width: parent.width; height: 88; name: "Voice channel"; values: [0, 1]; texts: ["With music", "Car's own"]; now: plane.voiceSource; onPicked: plane.command(22, value) }
-            }
-            Card {
-                objectName: "carPosition"; visible: plane.oldUnit30 === 0
-                width: parent.width; height: 88
-                Choice { width: parent.width; height: 88; name: "Position"; values: [0, 1]; texts: ["Phone", "Car"]; now: plane.carPosition; onPicked: { if (value !== now) { plane.command(28, value); plane.askAnew(); } } }
-            }
-            Text { text: "Driver display"; color: plane.soft; font.pixelSize: 27 }
-            Card {
-                objectName: "turnPictures"; width: parent.width; height: 88
-                Choice { width: parent.width; height: 88; name: "Roundabouts"; values: [0, 1]; texts: ["Drawn here", "App's picture"]; now: plane.turnPictures; onPicked: plane.command(24, value) }
-            }
-            Card {                                 // the live map: as the car has it, all of what the unit sends, or a picture of one's own size
-                objectName: "liveMap"; visible: rows.mapped
-                width: parent.width; height: plane.mapArea === 3 ? 88 + 80 : 88
-                Choice { width: parent.width; height: 88; name: "Live map"; values: [0, 2, 3]; texts: ["Standard", "Full", "Custom"]; now: plane.mapArea === 1 ? 0 : plane.mapArea; onPicked: plane.command(18, value) }
-                Item {
-                    visible: plane.mapArea === 3
-                    y: 88; width: parent.width; height: 80
-                    Text { x: 24; height: 64; verticalAlignment: Text.AlignVCenter; text: "Resolution"; color: plane.ink; font.pixelSize: 27 }
-                    Rectangle {
-                        objectName: "mapSize"
-                        anchors.right: parent.right; anchors.rightMargin: 16
-                        width: 480; height: 64; radius: 32; color: plane.back
-                        Text { anchors.centerIn: parent; text: plane.mapWidth > 0 && plane.mapHeight > 0 ? plane.mapWidth + " \u00d7 " + plane.mapHeight : "Tap to enter"; color: plane.mapWidth > 0 && plane.mapHeight > 0 ? plane.ink : plane.soft; font.pixelSize: 26 }
-                        MouseArea { anchors.fill: parent; onClicked: sizeKeys.open(plane.mapWidth, plane.mapHeight) }
+        Item {
+            x: 24; y: 20; width: parent.width - 48; height: 60
+            Press { width: 120; height: 60; label: "Back"; onHit: plane.advanced = false }
+            Text { anchors { left: parent.left; leftMargin: 140; verticalCenter: parent.verticalCenter } text: "Advanced"; color: plane.ink; font.pixelSize: 38 }
+        }
+        Flickable {
+            x: 24; y: 96; width: parent.width - 48; height: parent.height - 116
+            contentWidth: width; contentHeight: advCol.height + 20
+            clip: true; boundsBehavior: Flickable.StopAtBounds
+            Column {
+                id: advCol
+                objectName: "advancedRows"
+                width: parent.width; spacing: 14
+                Step { objectName: "picturesAhead"; width: parent.width; height: 100; name: "Frames ahead (cable)"; hint: "Fewer: quicker to the touch. More: smoother."; now: plane.picturesAhead; lo: 1; hi: 12; onPicked: plane.command(17, value) }
+                Card {
+                    objectName: "latencyMode"; visible: plane.oldUnit30 === 1
+                    width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "Latency mode"; values: [0, 1, 2]; texts: ["Standard", "Low lag", "Ultra"]; now: plane.latencyMode; onPicked: plane.command(36, value) }
+                }
+                Slide { objectName: "voiceVolume"; width: parent.width; height: 100; name: "Voice volume"; hint: "Directions, assistant"; now: plane.voiceVolume; lo: 50; hi: 300; by: 5; onPicked: plane.command(23, value) }
+                Card {
+                    objectName: "voiceSource"; visible: plane.oldUnit30 === 0
+                    width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "Voice channel"; values: [0, 1]; texts: ["With music", "Car's own"]; now: plane.voiceSource; onPicked: plane.command(22, value) }
+                }
+                Card {
+                    objectName: "carPosition"; visible: plane.oldUnit30 === 0
+                    width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "Position"; values: [0, 1]; texts: ["Phone", "Car"]; now: plane.carPosition; onPicked: { if (value !== now) { plane.command(28, value); plane.askAnew(); } } }
+                }
+                Text { text: "Driver display"; color: plane.soft; font.pixelSize: 27 }
+                Card {
+                    objectName: "turnPictures"; width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "Roundabouts"; values: [0, 1]; texts: ["Drawn here", "App's picture"]; now: plane.turnPictures; onPicked: plane.command(24, value) }
+                }
+                Card {                                 // the live map: as the car has it, all of what the unit sends, or a picture of one's own size
+                    objectName: "liveMap"; visible: rows.mapped
+                    width: parent.width; height: plane.mapArea === 3 ? 88 + 80 : 88
+                    Choice { width: parent.width; height: 88; name: "Live map"; values: [0, 2, 3]; texts: ["Standard", "Full", "Custom"]; now: plane.mapArea === 1 ? 0 : plane.mapArea; onPicked: plane.command(18, value) }
+                    Item {
+                        visible: plane.mapArea === 3
+                        y: 88; width: parent.width; height: 80
+                        Text { x: 24; height: 64; verticalAlignment: Text.AlignVCenter; text: "Resolution"; color: plane.ink; font.pixelSize: 27 }
+                        Rectangle {
+                            objectName: "mapSize"
+                            anchors.right: parent.right; anchors.rightMargin: 16
+                            width: 480; height: 64; radius: 32; color: plane.back
+                            Text { anchors.centerIn: parent; text: plane.mapWidth > 0 && plane.mapHeight > 0 ? plane.mapWidth + " \u00d7 " + plane.mapHeight : "Tap to enter"; color: plane.mapWidth > 0 && plane.mapHeight > 0 ? plane.ink : plane.soft; font.pixelSize: 26 }
+                            MouseArea { anchors.fill: parent; onClicked: sizeKeys.open(plane.mapWidth, plane.mapHeight) }
+                        }
                     }
+                }
+                Card {
+                    objectName: "mapTheme"; width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "DIM theme"; values: [0, 1, 2]; texts: ["Auto", "Light", "Dark"]; now: plane.mapTheme; onPicked: { if (value !== now) { plane.command(30, value); plane.askAnew(); } } }
+                }
+                Flip { objectName: "dimFast"; visible: plane.oldUnit30 === 1; width: parent.width; height: 96; name: "Fast DIM decode"; hint: "Skip deblocking (faster, slightly softer)"; now: plane.dimFast; onPicked: { plane.command(31, value); plane.askAnew(); } }
+                Flip { objectName: "hudLanes"; width: parent.width; height: 96; name: "HUD lane guidance"; hint: "Show lane arrows under the HUD turn arrow"; now: plane.hudLanes; onPicked: plane.command(37, value) }
+                Flip { objectName: "hudShortText"; width: parent.width; height: 96; name: "Compact HUD text"; hint: "Shorten long street names to fit the HUD"; now: plane.hudShortText; onPicked: plane.command(38, value) }
+                Flip { objectName: "dimMediaBanner"; visible: rows.mapped; width: parent.width; height: 96; name: "Sensus DIM media"; hint: "Allow car's native media popup over live map"; now: plane.dimMediaBanner; onPicked: plane.command(39, value) }
+                Slide { objectName: "liveMapDpi"; width: parent.width; height: 100; name: "Live map DPI"; hint: "Smaller shows more map"; now: plane.liveMapDpi; lo: 80; hi: 240; by: 10; unit: ""; onPicked: { plane.command(32, value); plane.askAnew(); } }
+                Flip { objectName: "hideClock"; width: parent.width; height: 96; name: "Hide AA clock"; hint: "Hide phone clock on main screen"; now: plane.hideClock; onPicked: { plane.command(33, value); plane.askAnew(); } }
+                Flip { objectName: "wifiAac"; width: parent.width; height: 96; name: "Wi-Fi AAC audio"; hint: "Less Wi-Fi bandwidth for music"; now: plane.wifiAac; onPicked: { plane.command(34, value); plane.askAnew(); } }
+                Card {
+                    objectName: "phoneBars"; width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "Phone bars"; values: [0, 1, 3]; texts: ["Off", "Connect", "Auto"]; now: plane.uiTheme === 2 ? 1 : plane.uiTheme; onPicked: { if (value !== now) { plane.command(35, value); plane.askAnew(); } } }
                 }
             }
         }

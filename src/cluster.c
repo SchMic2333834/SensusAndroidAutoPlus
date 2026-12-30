@@ -168,6 +168,7 @@ static DWORD cluster_thread(void *unused)
       if (run && slot[i].stream == now) {
         const char *why = 0;
         if (!skip) {
+          if (g_set.latency_mode >= 2 && session_touching()) Sleep(30);
           u32 t = GetTickCount();
           int r = decoding || (decoding = clusterdec_open()) ? clusterdec_push(slot[i].p, slot[i].n, &pic) : 0;
           if (!decoding) why = "its decoder cannot be opened";

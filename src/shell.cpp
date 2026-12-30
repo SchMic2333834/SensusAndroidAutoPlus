@@ -105,7 +105,7 @@ public:
 
   AutoShell(QQuickView *v, QIVIBuiltInSystemUI *ui)
     : QObject(0), view(v), sysui(ui), timer(0), ticks(0), changing(false), allowed(false), loaded(false), frames(0), blank(0), beat(0), quick(0), beats(0), seen(0),
-      described(0), told_keys(0), logs_seen(~0u), pressed(0), touches(false), mouse_only(-1), shown(-1), told_size(0), plane_rows(0), pages(0), top(0), smaller(false), last(), said(),
+      described(0), told_keys(0), logs_seen(~0u), pressed(0), touches(false), mouse_only(-1), shown(-1), told_size(0), plane_rows(0), pages(0), top(0), smaller(false), odd_beat(false), last(), said(),
       by_car(false), done(false), opened(false), at(0), at_since(0), since(0), last_ask(0), asked_closed(0), asked_open(0), born(GetTickCount()), tick(born), clock(wall()) { }
 
   const QMetaObject *metaObject() const override { return &shell_meta; }
@@ -196,7 +196,17 @@ public:
     case 21: g_set.live_fill = v != 0; break;           /* a picture of a size of its own over all of the plane, or in its own shape. Not on the page: Full fills */
     case 25: g_set.map_card = v != 0; break;           /* the next turn on the live map: our card, or the one the phone draws into its map itself; at the next connection */
     case 28: g_set.car_position = v != 0; break;       /* where the car is, from the phone's own GPS or from the car's; at the next connection */
-    case 29: g_set.hud_guidance = v != 0; hud_dare(); hud_start(); break;      /* the head-up display; chosen anew, a try that ended badly is forgotten */
+    case 29: if (v != 0 && v != 1 && v != 2) return; g_set.hud_guidance = v; hud_dare(); hud_start(); break;      /* 0 Off, 2 Queue, 1 Q-Test */
+    case 30: if (v < 0 || v > 2) return; g_set.map_theme = v; break;
+    case 31: g_set.dim_fast = v != 0; break;
+    case 32: if (v < 80 || v > 240) return; g_set.live_dpi = v; break;
+    case 33: g_set.hide_clock = v != 0; break;
+    case 34: g_set.wifi_aac = v != 0; break;
+    case 35: if (v < 0 || v > 3) return; g_set.ui_theme = v; break;
+    case 36: if (v < 0 || v > 2) return; g_set.latency_mode = v; session_apply_latency(); break;
+    case 37: g_set.hud_lanes = v != 0; break;
+    case 38: g_set.hud_short_text = v != 0; break;
+    case 39: g_set.dim_media_banner = v != 0; break;
     case 24: g_set.turn_pictures = v != 0; break;      /* roundabouts with the navigation app's own picture; at the next connection */
     case 23: if (v < 50 || v > 300) return; g_set.voice_volume = v; break;      /* at once: the next sample is that loud */
     case 22: g_set.guidance_source = v != 0; guide_dare(); guide_start(); break;      /* speech on the car's own source for directions; chosen anew, a try that ended badly is forgotten */
@@ -252,7 +262,7 @@ public:
   {
     loaded = true;
     showSettings();
-    beat = startTimer(20, Qt::CoarseTimer);
+    beat = startTimer(10, Qt::CoarseTimer);
     if (!sysui) {                                      /* no way to ask the unit: just show it */
       last.x = 10; last.y = 56; last.width = 748; last.height = 856; last.layoutState = 4;
       place(last);
@@ -326,7 +336,7 @@ public:
   {
     bool on = shown == 1 && !changing && allowed;
     graph30_place(last.x, last.y, on ? last.width : 0, on ? last.height : 0);
-    if (graph30_rows() != plane_rows) set("planeRows", plane_rows = graph30_rows());
+    if (graph30_rows() != plane_rows) { set("planeRows", plane_rows = graph30_rows()); view->quickWindow()->update(); }
   }
 
 protected:
@@ -353,15 +363,16 @@ private:
    * and sixty of them a second can be shown. The beat of 20 ms, a coarse one, let through fifty at best */
   void onPicture()
   {
-    if (allowed && shown == 1 && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
+    if (!video_plane() && allowed && shown == 1 && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
   }
   void onBeat()
   {
-    bool fast = allowed && shown == 1;
+    session_touch_tick();
+    if ((odd_beat = !odd_beat)) return;
+    bool fast = !video_plane() && allowed && shown == 1;
     if (fast && !quick) quick = startTimer(5, Qt::PreciseTimer);
     else if (!fast && quick) { killTimer(quick); quick = 0; }
     onPicture();
-    session_touch_tick();
     words_beat();
     if (beats % 10 == 0) news();
     if (beats % 5 == 0) permit_beat();
@@ -453,6 +464,10 @@ private:
     if (other) show();
     else if (graph30_rows() != plane_rows) plane();
     if (shown != 1 && logs_seen != log_count) { logs_seen = log_count; log_tail(lines, sizeof lines, 14); set("lines", lines); }
+    static char hud_said[120];
+    char hs[120];
+    hud_status(hs, sizeof hs);
+    if (!same(hs, hud_said)) { set("hudStatus", hs); memcpy(hud_said, hs, sizeof hud_said); }
   }
 
   static int resolution() { return g_set.portrait && g_set.resolution != 480 && !ihu30() ? 1280 : g_set.resolution; }     /* as the page has it, see command 3 */
@@ -463,6 +478,8 @@ private:
     set("resolution", resolution()); set("fps", g_set.fps); set("size", g_set.size); set("dpi", g_set.dpi); set("dpiNormal", session_dpi_normal()); set("oldUnit", ihu30()); set("mapHeld", plane_held() || (old_unit() && clusterout_held())); set("night0", g_set.night); set("mic", g_set.mic); set("wireless", g_set.wireless); set("display", g_set.display); set("map", g_set.map); set("fullScreen", g_set.full); set("transparency", g_set.card_transparency); set("picturesAhead", g_set.unacked); set("mapArea", g_set.live_area); set("voiceSource", g_set.guidance_source); set("voiceVolume", g_set.voice_volume); set("turnPictures", g_set.turn_pictures); set("carPosition", g_set.car_position); set("hudGuidance", g_set.hud_guidance); set("turnCard", g_set.map_card); set("oldUnit30", old_unit()); set("mapWidth", g_set.live_w); set("mapHeight", g_set.live_h);
     set("version", APP_VERSION);
     set("mapSong", g_set.map_song); set("songAlone", g_set.song_alone);
+    set("mapTheme", g_set.map_theme); set("dimFast", g_set.dim_fast); set("latencyMode", g_set.latency_mode); set("liveMapDpi", g_set.live_dpi); set("hideClock", g_set.hide_clock); set("wifiAac", g_set.wifi_aac); set("uiTheme", g_set.ui_theme);
+    set("hudLanes", g_set.hud_lanes); set("hudShortText", g_set.hud_short_text); set("dimMediaBanner", g_set.dim_media_banner);
   }
 
   void watch()
@@ -496,7 +513,7 @@ private:
   int mouse_only, shown, told_size, plane_rows;
   int pages;                                           /* 1: the settings are open although the phone's picture could be shown */
   int top;                                             /* where the part of the place begins that no banner of the unit covers */
-  bool smaller;
+  bool smaller, odd_beat;
   SystemUI_LayoutInfo last;
   ui_state said;
   bool by_car, done, opened;                           /* fullByItself: started by the car; no more asking; was open since */

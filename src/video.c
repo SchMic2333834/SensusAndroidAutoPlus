@@ -324,7 +324,7 @@ static int give(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
   u64 us = (u64)ts * 1000u;
   lock_in(&lk); for (int i = 0; i < 16; i++) if (lag_in[i].came && lag_in[i].key == (u32)us && !lag_in[i].given) lag_in[i].given = GetTickCount(); lock_out(&lk);
   if (other) { if (!give_other(a, an, b, bn)) return 0; fed++; fed_bytes += all; return 1; }
-  if (plane) { if (an) graph30_give(a, an); graph30_give(b, bn); fed++; fed_bytes += all; return 1; }
+  if (plane) { if (an) graph30_give(a, an, 0); int deferred = graph30_give(b, bn, g_set.latency_mode >= 1 ? 1 : 0); fed++; fed_bytes += all; return deferred ? 2 : 1; }
   while (at < all) {
     omx_buffer *q = free_input();
     if (!q) return 0;
@@ -380,6 +380,11 @@ void video_check(void)
   marker(w);
   if (!ihu_file_exists(w)) return;
   hold = marked = 1;
+  if (video_plane() && g_set.resolution == 1080) {
+    LOGE("[video] reverting 1080p to 720p after an interrupted decoder start");
+    g_set.resolution = 720;
+    settings_save();
+  }
   LOGE("[video] the last run ended while the decoder was starting: it is left alone until \"Try anyway\" is pressed");
 }
 void video_dare(void) { LOG("[video] the user wants the decoder all the same"); hold = 0; }
@@ -397,6 +402,11 @@ static int plane_fails(int *tries, u32 shown)
   LOGE("[video] the unit's filters: %s", graph30_error());
   if (plane) shut(); else graph30_close();
   mark(0);
+  if (g_set.resolution == 1080 && shown < 30 && *tries >= 1) {
+    LOGE("[video] 1080p failed on the video plane after %u pictures: falling back to 720p", shown);
+    session_smaller();
+    return -5;
+  }
   if ((*tries)++ < AGAIN) { LOG("[video] all of it is let go after %u pictures; try %d in %u ms", shown, *tries, pause); return -4; }
   LOGE("[video] the last try failed as well: no picture until the phone is plugged in again");
   ui_video_bad(3);
@@ -407,6 +417,7 @@ static u32 gave_at, given;                                      /* pictures that
 static int collect_other(int patient);
 
 void video_mark(void) { marked = 0; mark(1); }         /* the graph's thread: the filters are about to be made anew. The decoder's thread takes the mark off again */
+void graph30_acked(int frames) { session_video_done(frames); }
 
 /* ---- the thread that feeds the decoder ---- */
 static DWORD decoder(void *unused)
@@ -474,6 +485,7 @@ static DWORD decoder(void *unused)
         }
       }
       log_sample(slot[i].p, slot[i].n);
+      int acked = 0;
       if (slot[i].config) {
         char h[200];
         LOG("[video] the stream's settings, %u bytes, profile %u, level %u: %s", slot[i].n, slot[i].n > 7 ? slot[i].p[5] : 0, slot[i].n > 7 ? slot[i].p[7] : 0, hex_text(h, sizeof h, slot[i].p, slot[i].n, 48));
@@ -484,7 +496,8 @@ static DWORD decoder(void *unused)
       } else if (open > 0) {
         if (gate) { gate = 0; if (passed) { LOG("[video] %u pictures were passed over in %u ms", passed, GetTickCount() - opened); opened = GetTickCount(); } }
         if (fed < 3 || slot[i].n > 200000) { char h[80]; LOGD("[video] picture %u, %u bytes, time %u: %s", fed, slot[i].n, slot[i].ts, hex_text(h, sizeof h, slot[i].p, slot[i].n, 16)); }
-        if (give(config, config_n, slot[i].p, slot[i].n, slot[i].ts)) { config_n = 0; bad = 0; } else bad++;
+        int r = give(config, config_n, slot[i].p, slot[i].n, slot[i].ts);
+        if (r) { config_n = 0; bad = 0; if (r == 2) acked = 1; } else bad++;
         if (bad > 3 || broken > 20) {
           LOGE("[video] the decoder is started anew");
           shut(); open = 0; bad = 0; config_n = config_all;
@@ -492,7 +505,7 @@ static DWORD decoder(void *unused)
         }
       }
       lock_in(&lk); if (seen == asked) slot_out++; lock_out(&lk);
-      session_video_done(1);
+      if (!acked) session_video_done(1);
     }
   }
   return 0;

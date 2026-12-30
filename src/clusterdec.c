@@ -26,6 +26,9 @@ int clusterdec_open(void)
 {
   clusterdec_close();
   touch_stack(H264_STACK_PAGES);
+  int fast = g_set.dim_fast && old_unit();
+  h264_set_fast(fast);
+  if (fast) LOG("cluster: fast decode (skip_loop_filter) enabled");
   ready = h264_open(); waiting = 1;
   if (!ready) LOGE("cluster: no memory for the decoder");
   return ready;

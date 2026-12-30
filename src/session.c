@@ -21,6 +21,19 @@ static int aac_asked, aac_proven, aac_refused, got_to;   /* this session's music
 static u32 runs_at;
 static const char *volatile plain_why;                 /* session_plain_sound */
 static u32 far_at;                                     /* when the phone last said how far it is */
+static volatile u32 touch_at;                          /* when the user last touched the screen */
+
+void session_apply_latency(void)
+{
+  int m = g_set.latency_mode;
+  fingers_set_hold(m == 0 ? FINGERS_HOLD_MS : m == 1 ? FINGERS_HOLD_ONE_MS : 0);
+  graph30_set_skip(m >= 2 ? 0 : 3);
+}
+int session_touching(void)
+{
+  u32 t = __atomic_load_n(&touch_at, __ATOMIC_RELAXED);
+  return t != 0 && GetTickCount() - t < 400;
+}
 
 /* ---- what the screen shows ---- */
 static void put(char *to, int cap, const char *t) { fmt(to, cap, "%s", t ? t : ""); }
@@ -81,7 +94,7 @@ out:
   if (stage == AA_VERSION) dim_cover(0, 0);            /* the last song belongs to the last session */
   lock_in(&ui_lk);
   ui.stage = stage;
-  if (stage != AA_RUNNING) ui.projecting = ui.guiding = ui.playing = ui.exit = ui.exit_angle = ui.lanes[0] = 0;
+  if (stage != AA_RUNNING) ui.projecting = ui.guiding = ui.playing = ui.exit = ui.exit_angle = ui.merge_side = ui.lanes[0] = 0;
   if (stage == AA_VERSION) ui.title[0] = ui.artist[0] = ui.album[0] = 0;
   lock_out(&ui_lk);
 }
@@ -147,10 +160,14 @@ static void on_event(void *c, int e, int a, int b, const char *t)
   case AA_EV_EXIT: lock_in(&ui_lk); ui.exit = b >= 1 && b <= 360 ? a : 0; ui.exit_angle = b >= 1 && b <= 360 ? b : 0; other_exit = 1;      /* a number without an angle is not shown, nor an arrow drawn from it: Waze's is not the exit */ lock_out(&ui_lk); break;
   case AA_EV_TURN:                                     /* how far it was to the last turn is not left standing beside a new one. Some phones say how far first, and then which turn */
     lock_in(&ui_lk);
-    if ((a != ui.sign || other_exit || !str_eq(ui.turn, t)) && GetTickCount() - far_at > 100) ui.distance[0] = 0;
-    other_exit = 0;
-    put(ui.turn, sizeof ui.turn, t); ui.sign = a; ui.guiding = b;
-    if (!b) ui.distance[0] = ui.lanes[0] = 0, ui.exit = ui.exit_angle = 0;
+    {
+      int guiding = b != 0;
+      int mside = guiding ? ((b >> 1) & 3) : 0;
+      if ((a != ui.sign || mside != ui.merge_side || other_exit || !str_eq(ui.turn, t)) && GetTickCount() - far_at > 100) ui.distance[0] = 0;
+      other_exit = 0;
+      put(ui.turn, sizeof ui.turn, t); ui.sign = a; ui.guiding = guiding; ui.merge_side = mside;
+      if (!guiding) ui.distance[0] = ui.lanes[0] = 0, ui.exit = ui.exit_angle = ui.merge_side = 0;
+    }
     lock_out(&ui_lk);
     break;
   case AA_EV_DISTANCE: lock_in(&ui_lk); put(ui.distance, sizeof ui.distance, t); far_at = GetTickCount(); lock_out(&ui_lk); break;
@@ -225,6 +242,7 @@ void session_start(void)
   lock_init(&lk);
   lock_init(&ui_lk);
   core = aa_new(&host, ihu_alloc, ihu_free);
+  session_apply_latency();
   if (!core) LOGE("[session] no memory");
 }
 
@@ -245,7 +263,7 @@ int old_unit(void)
 static void shape(int *pw, int *ph, int *uw, int *uh)
 {
   int h = g_set.resolution, w = h == 480 ? 800 : h == 1080 ? 1920 : 1280, used_w, used_h, plane = video_plane();
-  if (plane) w = 1280, h = 720;                        /* an IHU 3.0: the one size, and the part of it, seen on its video plane in a car */
+  if (plane) { w = h == 1080 ? 1920 : 1280; h = h == 1080 ? 1080 : 720; }     /* an IHU 3.0: 720p default, or experimental 1080p */
   if (g_set.portrait && h != 480 && !plane) {          /* 480 lines are what is left when nothing else works: always lying */
     w = 720; h = 1280;
     used_w = w;
@@ -253,7 +271,7 @@ static void shape(int *pw, int *ph, int *uw, int *uh)
     if (used_h > h) used_h = h;
   } else {
     used_h = h;
-    used_w = plane ? 640 : (h * g_set.full_w / g_set.full_h + 2) & ~3;
+    used_w = plane ? (h == 1080 ? 960 : 640) : (h * g_set.full_w / g_set.full_h + 2) & ~3;
     if (used_w > w) used_w = w;
   }
   *pw = w; *ph = h; *uw = used_w; *uh = used_h;
@@ -285,7 +303,8 @@ void session_open(int wireless)
   cx = c.margin_w / 2; cy = c.margin_h / 2;
   c.dpi = g_set.dpi ? g_set.dpi : 160 * uw * g_set.size / (g_set.full_w * 100);
   c.touch_w = uw; c.touch_h = uh;
-  c.unacked = wireless && g_set.unacked < 8 ? 8 : g_set.unacked;      /* an answer takes longer through the air */
+  int min_air = g_set.latency_mode >= 2 ? 2 : 8;
+  c.unacked = wireless && g_set.unacked < min_air ? min_air : g_set.unacked;      /* an answer takes longer through the air */
   c.touch_micros = g_set.touch_micros; c.ui_theme = g_set.ui_theme;
   c.turn_pictures = g_set.turn_pictures;
   c.right_hand_drive = g_set.right_hand_drive; c.mic = 1 /* switched off it is silent, see mic.c */; c.hide_clock = g_set.hide_clock;
@@ -294,7 +313,7 @@ void session_open(int wireless)
   c.map_dpi = g_set.map && g_set.display && !car_small_display() ? g_set.map_dpi : 0;
   wide = g_set.map == MAP_LIVE;
   c.map_w = wide ? AA_MAP_LIVE_W : AA_MAP_H;
-  c.map_theme = g_set.map_theme ? g_set.map_theme : (at_night ? 2 : 1);     /* 0: follow the app's Theme (day or night as the car, unless set by hand), like the big picture; 1/2 force it */
+  c.map_theme = g_set.map_theme ? g_set.map_theme : g_set.night;           /* 0: omit forced override so DIM follows Android Auto theme like the IHU; 1/2: force light/dark */
   wide = wide && c.map_dpi;
   ours_map = wide && old_unit();                       /* a 3.2 has the same map, and shows it with map.c and plane.c */
   c.map_ahead = ours_map ? 2 : wide ? 3 : 1;           /* the faster units take one more, and pass over what is late */
@@ -358,6 +377,7 @@ void session_open(int wireless)
   LOG("[session] with: driver display %d, its map %d (%s), protocol %d, small layout %d, microphone %d, wireless %d, take over %d, %d pictures ahead, music %s, IHU 3.0 %d, OpenMAX %s", g_set.display, g_set.map,
       !c.map_dpi ? "not offered" : ours_map ? "in the car's own way" : wide ? "live" : "still", c.protocol, g_set.small_layout, g_set.mic, g_set.wireless, g_set.take_over, c.unacked, c.aac ? "as AAC" : "plain", ihu30(), old_unit() ? "no" : "yes");
   lock_in(&ui_lk); ui.phone[0] = ui.turn[0] = ui.distance[0] = ui.title[0] = ui.artist[0] = 0; ui.projecting = ui.guiding = ui.playing = ui.sign = ui.exit = ui.exit_angle = 0; lock_out(&ui_lk);
+  session_apply_latency();
   video_start(w, h, cx, cy, uw, uh);
   lock_in(&lk);
   by_air = wireless;
@@ -437,9 +457,16 @@ void session_video_again(void)                         /* a decoder that starts 
 void session_smaller(void)
 {
   if (g_set.resolution == 480) return;
-  if (g_set.portrait) {
+  if (g_set.portrait && !video_plane()) {
     LOGE("[session] no upright picture: a lying one from now on, and the phone is asked once more");
     g_set.portrait = 0;
+    settings_save();
+    usb_retry();
+    return;
+  }
+  if (video_plane() && g_set.resolution == 1080) {
+    LOGE("[session] no picture at 1080 lines on the video plane: 720 from now on, and the phone is asked once more");
+    g_set.resolution = 720;
     settings_save();
     usb_retry();
     return;
@@ -527,6 +554,7 @@ void session_touch(int kind, int id, int x, int y)
   finger_seen now[FINGERS];
   int n = 0, at = -1;
   if (session_stage() != AA_RUNNING) return;
+  __atomic_store_n(&touch_at, GetTickCount() | 1, __ATOMIC_RELAXED);
   if (kind == 0) video_touched();
   lock_in(&lk);
   for (int i = 0; i < FINGERS; i++) if (finger[i].used && finger[i].id == id) at = i;

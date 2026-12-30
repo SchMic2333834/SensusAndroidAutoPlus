@@ -10,6 +10,7 @@ Card {
     property int lo: 0
     property int hi: 100
     property int by: 1
+    property string unit: "%"
     property real part: Math.max(0, Math.min(1, (shown - lo) / (hi - lo)))      // how far along the track
     property int shown: area.pressed ? drag : now
     signal picked(int value)
@@ -27,9 +28,10 @@ Card {
         Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width * me.part; height: 12; radius: 6; color: plane.primary }
         Rectangle { x: parent.width * me.part - width / 2; anchors.verticalCenter: parent.verticalCenter; width: area.pressed ? 46 : 38; height: width; radius: width / 2; color: plane.primary }
     }
-    Text { objectName: me.objectName + "Value"; anchors { right: parent.right; rightMargin: 24; verticalCenter: parent.verticalCenter } text: me.shown + "%"; color: plane.ink; font.pixelSize: 27 }
+    Text { objectName: me.objectName + "Value"; anchors { right: parent.right; rightMargin: 24; verticalCenter: parent.verticalCenter } text: me.shown + me.unit; color: plane.ink; font.pixelSize: 27 }
     MouseArea {
         id: area
+        preventStealing: true
         anchors { fill: track; leftMargin: -22; rightMargin: -22 }
         function follow(x) { var v = me.lo + (x - 22) * (me.hi - me.lo) / Math.max(1, track.width); me.drag = Math.max(me.lo, Math.min(me.hi, Math.round(v / me.by) * me.by)); }
         onPressed: follow(mouse.x)

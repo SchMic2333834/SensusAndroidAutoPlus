@@ -36,7 +36,7 @@ def build():
     dll = os.path.join(OUT, "core.dll")
     rsp = os.path.join(OUT, "link.rsp")
     open(rsp, "w").write("\n".join('"%s"' % o.replace("\\", "/") for o in objs))
-    names = "aa_new aa_identity aa_start aa_feed aa_next_out aa_tick aa_bye aa_drop aa_stage_of aa_touch aa_key aa_voice aa_map aa_map_again aa_map_done aa_video_focus aa_video_done aa_audio_focus aa_driving aa_night aa_location aa_mic id_make pb_text aac_size aac_init aac_reset aac_push aac_trouble fingers_reset fingers_sample fingers_tick fingers_let_go fingers_down fingers_counted"
+    names = "aa_new aa_identity aa_start aa_feed aa_next_out aa_tick aa_bye aa_drop aa_stage_of aa_touch aa_key aa_voice aa_map aa_map_again aa_map_done aa_video_focus aa_video_done aa_audio_focus aa_driving aa_night aa_location aa_mic id_make pb_text aac_size aac_init aac_reset aac_push aac_trouble fingers_set_hold fingers_reset fingers_sample fingers_tick fingers_let_go fingers_down fingers_counted"
     d = os.path.join(OUT, "core.def")
     open(d, "w").write("EXPORTS\n" + "\n".join(names.split()) + "\n")
     subprocess.check_call(zig + ["cc", "-shared", "-o", dll, "@" + rsp] + ([d] if os.name == "nt" else []))
@@ -153,8 +153,14 @@ def fingers(L):
 
     L.fingers_reset(768); see(100, (7, 300, 400)); see(107, (7, 360, 400)); see(114, (7, 360, 400)); see(121)
     check("one finger: down, a move when it moves, none when it stays", take() == [(DOWN, 0, [(0, 300, 400)]), (MOVE, 0, [(0, 360, 400)])] and L.fingers_down() == 1, got)
-    L.fingers_tick(121 + 79, tell, None); a = take(); L.fingers_tick(121 + 80, tell, None)
-    check("it is let go after a drag: the phone hears it 80 ms later, at the place it was last", a == [] and take() == [(UP, 0, [(0, 360, 400)])] and L.fingers_down() == 0, (a, got))
+    L.fingers_tick(121 + 24, tell, None); a = take(); L.fingers_tick(121 + 25, tell, None)
+    check("it is let go after a drag: the phone hears it 25 ms later, at the place it was last", a == [] and take() == [(UP, 0, [(0, 360, 400)])] and L.fingers_down() == 0, (a, got))
+    L.fingers_set_hold(0); L.fingers_reset(768); see(100, (7, 300, 400)); see(107, (7, 360, 400)); see(114)
+    check("hold 0 ms (ultra): drag release is immediate", [m[0] for m in take()] == [DOWN, MOVE, UP] and L.fingers_down() == 0, got)
+    L.fingers_set_hold(80); L.fingers_reset(768); see(100, (7, 300, 400)); see(107, (7, 360, 400)); see(114); take()
+    L.fingers_tick(114 + 79, tell, None); a = take(); L.fingers_tick(114 + 80, tell, None)
+    check("hold 80 ms (standard): drag release waits 80 ms", a == [] and [m[0] for m in take()] == [UP] and L.fingers_down() == 0, (a, got))
+    L.fingers_set_hold(25)
 
     L.fingers_reset(768); see(0, (1, 200, 500)); see(7, (1, 200, 500), (2, 500, 300)); see(14, (1, 196, 504), (2, 504, 296)); t = take()
     check("two fingers: the second is one more, and each move is told for its own finger", t == [(DOWN, 0, [(0, 200, 500)]), (MORE, 1, [(0, 200, 500), (1, 500, 300)]),

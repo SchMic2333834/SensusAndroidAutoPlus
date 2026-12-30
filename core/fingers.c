@@ -14,6 +14,9 @@ static track tr[FINGERS_MOST];
 static int n_tr;
 static long long near2, jump2, pair2;                  /* squares: found again within; a jump from; a pairing is doubted from */
 static fingers_count count;
+static unsigned hold_one = FINGERS_HOLD_ONE_MS;
+
+void fingers_set_hold(unsigned one_ms) { hold_one = one_ms; }
 
 void fingers_reset(int wide)
 {
@@ -38,7 +41,8 @@ static void say(fingers_tell tell, void *ctx, int action, int which)
 static void told_gone(unsigned now, int at_once, fingers_tell tell, void *ctx)
 {
   for (int j = 0; j < n_tr; ) {
-    if (tr[j].gone && (at_once || now - tr[j].gone_at >= FINGERS_HOLD_MS || (n_tr == 1 && !tr[j].went))) {      /* a tap is not kept waiting */
+    unsigned hold = n_tr > 1 ? FINGERS_HOLD_MS : hold_one;
+    if (tr[j].gone && (at_once || now - tr[j].gone_at >= hold || (n_tr == 1 && !tr[j].went))) {      /* a tap is not kept waiting */
       say(tell, ctx, n_tr > 1 ? 6 : 1, j);
       for (int k = j; k < n_tr - 1; k++) tr[k] = tr[k + 1];
       n_tr--;

@@ -69,6 +69,8 @@ static u32 back_at;
 static int vain[2];                                    /* how often in a row a word of 0, of 1, was not followed by anything on the display */
 static volatile unsigned joins;
 unsigned graph30_joins(void) { return joins; }
+static volatile unsigned max_queued = 3;
+void graph30_set_skip(int n) { max_queued = n < 0 ? 0 : (unsigned)n; }
 static volatile int inside;                            /* the decoder is giving us a picture */
 static volatile int away;                              /* the filters are let go for as long as the car has the screen, see part */
 static int cures;                                      /* so often because they refused, without a picture since */
@@ -228,14 +230,15 @@ static int events_there(void)
 }
 
 /* ---- a picture from the phone. It is also the sample the decoder gets, so it is copied once ---- */
-typedef struct frame { void **vt; volatile int refs; struct frame *next; u32 n, no; u8 key, first, more; u8 d[]; } frame;
+typedef struct frame { void **vt; volatile int refs; struct frame *next; u32 n, no; u8 key, first, more, ack; u8 d[]; } frame;
 static void *frame_vt[19];
 static frame *head, *tail;
 static volatile u32 count, bytes, whole;               /* whole: count without later parts */
 static u8 sps[CFG], pps[CFG];
 static u32 nsps, npps, cfg_w, cfg_h, numbers;
 
-static void drop(frame *x) { if (!ADD(x->refs, -1)) ihu_free(x); }
+static void ack_frame(frame *x) { if (x->ack && __atomic_exchange_n(&x->ack, 0, __ATOMIC_ACQ_REL)) graph30_acked(1); }
+static void drop(frame *x) { if (!ADD(x->refs, -1)) { ack_frame(x); ihu_free(x); } }
 static void drop_list(frame *x) { while (x) { frame *n = x->next; drop(x); x = n; } }
 static frame *take_all(void) { frame *x = head; head = tail = 0; count = bytes = whole = 0; return x; }     /* qm is held */
 
@@ -292,16 +295,16 @@ static int size_of(const u8 *p, u32 n, u32 *w, u32 *h)
 static int other_size(void) { return cfg_w && (cfg_w != (u32)((P.w + 15) & ~15) || cfg_h != (u32)((P.h + 15) & ~15)); }
 
 /* The decoder gets each piece with its length in front, and the stream's settings inside every whole picture. */
-void graph30_give(const u8 *p, u32 n)
+int graph30_give(const u8 *p, u32 n, int ack)
 {
   static struct { const u8 *p; u32 n; } part[128];
   const u8 *q;
   u32 k, at = 0, total = 0, w, h;
   int parts = 0, r, more = 0, idr = 0, pic = 0, had_s = 0, had_p = 0, full = 0, s = state;
   frame *x, *old = 0;
-  if (s != G30_OPENING && s != G30_READY && s != G30_PICTURE) return;
+  if (s != G30_OPENING && s != G30_READY && s != G30_PICTURE) return 0;
   while (parts < 128 && (r = piece(p, n, &at, &part[parts].p, &part[parts].n)) > 0) parts++;
-  if (r || !parts || parts == 128) { if (I.odd++ < 5) LOGE("[graph] a picture that cannot be read, %u bytes", n); need_key = 1; return; }
+  if (r || !parts || parts == 128) { if (I.odd++ < 5) LOGE("[graph] a picture that cannot be read, %u bytes", n); need_key = 1; return 0; }
   for (int i = 0; i < parts; i++) {
     q = part[i].p; k = part[i].n;
     int t = *q & 31;
@@ -315,34 +318,36 @@ void graph30_give(const u8 *p, u32 n)
     if (t >= 1 && t <= 5) { if (!pic && t != 3 && t != 4 && k > 1 && !(q[1] & 0x80)) more = 1; pic = 1; }     /* not the picture's first block: the rest of one */
     total += 4 + k;
   }
-  if (other_size()) { fail("the phone sends another size than was agreed", 0); return; }
-  if (!pic) return;                                    /* only the settings: kept, and sent with the next whole picture */
-  if (more) { I.pieces++; if (need_key) return; }
-  else if (idr) { if (!nsps || !npps) { need_key = 1; return; } if (!had_s) total += 4 + nsps; if (!had_p) total += 4 + npps; I.key++; }
-  else if (need_key) return;
-  if (total > (u32)(P.w * P.h * 3)) { I.odd++; need_key = 1; return; }     /* more than the decoder was promised */
-  if (!(x = ihu_alloc(sizeof *x + total))) { need_key = 1; I.overflow++; return; }
+  if (other_size()) { fail("the phone sends another size than was agreed", 0); return 0; }
+  if (!pic) return 0;                                  /* only the settings: kept, and sent with the next whole picture */
+  if (more) { I.pieces++; if (need_key) return 0; }
+  else if (idr) { if (!nsps || !npps) { need_key = 1; return 0; } if (!had_s) total += 4 + nsps; if (!had_p) total += 4 + npps; I.key++; }
+  else if (need_key) return 0;
+  if (total > (u32)(P.w * P.h * 3)) { I.odd++; need_key = 1; return 0; }     /* more than the decoder was promised */
+  if (!(x = ihu_alloc(sizeof *x + total))) { need_key = 1; I.overflow++; return 0; }
   x->vt = frame_vt; x->refs = 1; x->n = total; x->key = (u8)(idr && !more); x->more = (u8)more;
   u8 *o = x->d;
 #define PUT(a, m) do { o[0] = (u8)((m) >> 24); o[1] = (u8)((m) >> 16); o[2] = (u8)((m) >> 8); o[3] = (u8)(m); memcpy(o + 4, a, m); o += 4 + (m); } while (0)
   if (idr && !more && !had_s) PUT(sps, nsps);
   if (idr && !more && !had_p) PUT(pps, npps);
   for (int i = 0; i < parts; i++) { q = part[i].p; k = part[i].n; if ((*q & 31) != 9 && (*q & 31) != 12) PUT(q, k); }
-  if (!take(qm, 100)) { ihu_free(x); need_key = 1; return; }
-  if ((!idr || more) && need_key) { ReleaseMutex(qm); ihu_free(x); return; }     /* emptied meanwhile: what this one builds on is gone */
+  if (!take(qm, 100)) { ihu_free(x); need_key = 1; return 0; }
+  if ((!idr || more) && need_key) { ReleaseMutex(qm); ihu_free(x); return 0; }     /* emptied meanwhile: what this one builds on is gone */
   if (idr && !more && (!gate || need_key)) old = take_all();                     /* nothing before a whole picture is needed, unless it is being shown */
   else if (count >= Q_MOST || bytes + total > Q_BYTES) { old = take_all(); I.overflow++; full = !idr || more; }
   if (full) need_key = 1;
   else {
     if (more) x->no = numbers - 1; else { x->no = numbers++; whole++; }
     if (idr && !more) { need_key = 0; key_asks = 0; }
+    x->ack = (u8)(ack != 0);
     if (tail) tail->next = x; else head = x;
     tail = x; count++; bytes += total; I.kept++;
   }
   ReleaseMutex(qm);
   drop_list(old);
-  if (full) { ihu_free(x); return; }
+  if (full) { ihu_free(x); return 0; }
   SetEvent(qev);
+  return ack != 0;
 }
 
 /* ---- COM, only what is used ---- */
@@ -376,7 +381,7 @@ static void type(media_type *t, video_info *v, const guid *sub, u32 four, u32 im
 /* ---- the picture as a sample ---- */
 OURS hr s_ask(frame *x, const guid *g, void **o) { if (!o) return E_PTR; *o = 0; if (!is(g, &IUNK) && !is(g, &ISAMPLE)) return E_NOIF; ADD(x->refs, 1); *o = x; return 0; }
 OURS hr s_hold(frame *x) { return ADD(x->refs, 1); }
-OURS hr s_drop(frame *x) { int r = ADD(x->refs, -1); if (!r) ihu_free(x); return r; }
+OURS hr s_drop(frame *x) { int r = ADD(x->refs, -1); if (!r) { ack_frame(x); ihu_free(x); } return r; }
 OURS hr s_data(frame *x, u8 **o) { if (!o) return E_PTR; *o = x->d; return 0; }
 OURS hr s_size(frame *x) { return (hr)x->n; }
 OURS hr s_notime(frame *x) { (void)x; return E_NOTIME; }     /* no time on a live picture, so none is early or late */
@@ -459,7 +464,7 @@ static hr give_on(void *sample)
   if (!I.bytes) { I.bytes = (u32)M(sample, 11)(sample); LOG("[graph] the first picture has come out of the decoder: it holds %u bytes", I.bytes); }
   if (!gate) return 0;
   if (moved && (I.bytes != 4 || M(sample, 3, u8 **)(sample, &d) < 0 || !d || ((u32)d & 3))) { fail("the decoder's picture is not an address", 0); return 0; }
-  if (whole > 3) return 0;                             /* far behind: only the newest pictures are worth drawing */
+  if (whole > max_queued) return 0;                    /* far behind: only the newest pictures are worth drawing */
   if (moved) *(u32 *)d += (u32)P.from;
   hr r = M(mid.to_mem, 6, void *)(mid.to_mem, sample);
   if (moved) *(u32 *)d -= (u32)P.from;
@@ -746,6 +751,7 @@ static void guard(void)
   if (s != G30_READY && s != G30_PICTURE) return;
   if (m < 0 || m == PLANE_MODE || m == FILM_MODE || (aside && m != mode)) {
     if (waits != m) { waits = m; LOG("[graph] the display is in mode %d, which is another's: the picture waits", m); }
+    if (count && qm && take(qm, 50)) { frame *old = take_all(); need_key = 1; ReleaseMutex(qm); drop_list(old); }
     return;
   }
   waits = -2; aside = 0;
@@ -797,6 +803,7 @@ static DWORD run(void *unused)
     if (fresh && !x->key) { drop(x); need_key = 1; continue; }
     x->first = (u8)fresh; fresh = 0;
     enter(); hr r = M(G.dmem, 6, void *)(G.dmem, x); leave();
+    ack_frame(x);
     drop(x); I.fed++;
     if (r) bad++; else bad = 0;
     if (r && bad == 1) LOGE("[graph] the decoder refuses a picture: %x", (unsigned)r);
@@ -804,6 +811,7 @@ static DWORD run(void *unused)
     if (bad >= 10) fail("the decoder does not take the pictures", r);
   }
   hide();
+  if (qm && take(qm, 50)) { frame *old = take_all(); ReleaseMutex(qm); drop_list(old); }
   if (left_up && !on && take(pm, 150)) {               /* the phone goes while the camera is up: hidden now if it is over, else left as it is */
     int m = plane_mode();
     if (m >= 0 && m != FILM_MODE && m != PLANE_MODE) plane_hide(m);

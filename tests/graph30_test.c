@@ -39,7 +39,9 @@ void *ihu_read_file(LPCWSTR path, DWORD *size) { int *v = ihu_alloc(4); (void)pa
 
 /* ---- the display ---- */
 static int marks;
+static volatile int acks, sent;
 void video_mark(void) { marks++; }
+void graph30_acked(int frames) { InterlockedExchangeAdd((LONG *)&acks, frames); }
 static volatile int the_mode = 2, surfaces, mode_stays;
 static void *d_make(void *o) { return o; }
 static void d_end(void *o) { (void)o; }
@@ -182,11 +184,11 @@ static int settings_of(int w, int h)                   /* start code, the settin
   memcpy(stream + n, "\0\0\0\1\x68\xCE\x38\x80", 8);
   return n + 8;
 }
-static void picture(int whole) { u8 p[300] = { 0, 0, 0, 1, (u8)(whole ? 0x65 : 0x41), 0x88 }; memset(p + 6, 0x5A, sizeof p - 6); graph30_give(p, sizeof p); }
+static void picture(int whole) { u8 p[300] = { 0, 0, 0, 1, (u8)(whole ? 0x65 : 0x41), 0x88 }; memset(p + 6, 0x5A, sizeof p - 6); InterlockedIncrement((LONG *)&sent); if (!graph30_give(p, sizeof p, 1)) InterlockedIncrement((LONG *)&acks); }
 static int until(volatile int *what, int is_, int ms) { for (int t = 0; t < ms && *what != is_; t += 5) Sleep(5); return *what == is_; }
 static int until_state(int s, int ms) { for (int t = 0; t < ms && graph30_state() != s; t += 5) Sleep(5); return graph30_state() == s; }
 static int refs(void) { int n = 0; for (int i = 1; i < KINDS; i++) if (i != OUT_SAMPLE) n += things[i].refs; return n; }
-static void fresh(void) { for (int i = 0; i < KINDS; i++) things[i].vt = table, things[i].refs = 0; HANDLE e = W.events; memset(&W, 0, sizeof W); W.events = e; calls[0] = said[0] = 0; }
+static void fresh(void) { for (int i = 0; i < KINDS; i++) things[i].vt = table, things[i].refs = 0; HANDLE e = W.events; memset(&W, 0, sizeof W); W.events = e; calls[0] = said[0] = 0; acks = sent = 0; }
 
 /* The car's word to its own Android Auto, as it was seen in a car: 0 when R is chosen, the camera's mode 6 half a second later, 2 again when R
  * is over, and often no other word after that. */
@@ -196,7 +198,7 @@ static void car_says(void)
 {
   DWORD t;
   fresh(); file_there = 0; the_mode = 2;
-  graph30_open(1280, 720, 320, 640, 748, 856); graph30_give(stream, (u32)settings_of(1280, 720)); graph30_place(10, 56, 748, 856); up_again();
+  graph30_open(1280, 720, 320, 640, 748, 856); graph30_give(stream, (u32)settings_of(1280, 720), 0); graph30_place(10, 56, 748, 856); up_again();
   check("the picture is up before the car says anything", graph30_state() == G30_PICTURE && the_mode == 12);
   graph30_car_says(4); graph30_car_says(3); graph30_car_says(2); graph30_car_says(7); Sleep(250);
   check("words that do not say that something covers the screen change nothing", graph30_state() == G30_PICTURE && the_mode == 12);
@@ -251,7 +253,7 @@ int main(void)
   check("the display's library was started once, and nothing else was done to the display", !strcmp(calls, "init;add 2;mode 1;add 3;") || !strcmp(calls, "init;mode 1;add 2;add 3;"));
   check("the decoder was promised the whole stream, the renderer the middle of it in the shape of the place", W.in_w == 1280 && W.in_h == 720 && W.told_w == 640 && W.shape[0] == 561 && W.shape[1] == 560 && graph30_rows() == 840);
   check("the file that says the decoder is open is there", file_there && file_word == -1);
-  n = settings_of(1280, 720); graph30_give(stream, (u32)n); picture(1);
+  n = settings_of(1280, 720); graph30_give(stream, (u32)n, 0); picture(1);
   Sleep(300);
   check("nothing runs and nothing is shown before the picture has a place", !W.got && !W.runs[0] && the_mode == 2 && !strstr(calls, "show"));
   calls[0] = 0;
@@ -264,6 +266,7 @@ int main(void)
   for (int i = 0; i < 5; i++) { picture(0); Sleep(20); }
   Sleep(100);
   check("every picture reaches the renderer", W.last == 6 && graph30_shown() == 6);
+  check("every picture sent so far was ACKed exactly once", acks == sent);
 
   calls[0] = 0; the_mode = 7;                           /* the camera, say, takes the display */
   check("another mode on the display: the picture steps aside", until_state(G30_READY, 1000));
@@ -302,6 +305,7 @@ int main(void)
   check("closes", graph30_close() && graph30_state() == G30_NONE);
   check("the display is as it was, the renderer was stopped before the decoder", the_mode == 2 && strstr(calls, "set 2;disp 0;hide 1;") == calls && strstr(calls, "stop 3;stop 2;"));
   check("everything is given back: references, COM, memory, the file", !refs() && !W.com && !blocks && !file_there && !surfaces);
+  check("every picture across hide, mode switch and close was ACKed exactly once", acks == sent);
 
   /* 2: the car itself */
   fresh(); the_mode = 12;
@@ -324,7 +328,7 @@ int main(void)
   /* 4: a phone that sends another size; a decoder that keeps its events */
   fresh(); W.leak_events = 1;
   check("opens again", graph30_open(1280, 720, 320, 640, 748, 856) == 1);
-  n = settings_of(800, 480); graph30_give(stream, (u32)n);
+  n = settings_of(800, 480); graph30_give(stream, (u32)n, 0);
   check("another size than agreed: failed, and said", graph30_state() == G30_FAILED && strstr(said, "the stream itself says 800x480"));
   graph30_close();
   check("events that our own filters left behind do not keep us out", graph30_open(1280, 720, 320, 640, 748, 856) == 1 && strstr(said, "stay behind"));
@@ -334,7 +338,7 @@ int main(void)
 
   /* 5: a filter that never answers */
   fresh(); W.hang = REN;
-  graph30_open(1280, 720, 320, 640, 748, 856); graph30_place(10, 56, 748, 856); n = settings_of(1280, 720); graph30_give(stream, (u32)n); picture(1);
+  graph30_open(1280, 720, 320, 640, 748, 856); graph30_place(10, 56, 748, 856); n = settings_of(1280, 720); graph30_give(stream, (u32)n, 0); picture(1);
   check("the plane comes up, the renderer hangs", until((volatile int *)&the_mode, 12, 2000));
   DWORD t = GetTickCount();
   graph30_place(0, 0, 0, 0);

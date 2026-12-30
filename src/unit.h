@@ -77,8 +77,14 @@ typedef struct {
   int defaults;                                        /* which round of new values "as they come" this unit has had, see settings_load */
   int map_song;                                        /* 1: what plays is told on the live map too, below it, and the phone keeps to what is above. */
   int song_alone;                                      /* 1: with map_song, the song is there without the map. The phone goes on drawing its map, and strip.c paints it over: so the way to the display is the same */
-  int hud_guidance;                                    /* 1: the next turn on the head-up display and in the driver display's own place for it (hud.c), in a car that has a head-up display. Off as it comes */
+  int hud_guidance;                                    /* 0: off, 1: Q-Test (parked test, never persists), 2: Queue (live HUD via verified DIMManager FunctionDB slot) */
   int car_position;                                    /* 1: the phone is offered the position from the car's own GPS (an IHU 3.2). 0, as it comes: the phone uses its own */
+  int dim_fast;                                        /* 1: skip FFmpeg H.264 deblocking loop filter on IHU 3.0 (0: off) */
+  int latency_mode;                                    /* IHU 3.0 latency mode: 0 standard, 1 low lag, 2 ultra */
+  int hud_lanes;                                       /* 1: show lane guidance on HUD via TbTPic_LaneInfo (default 1) */
+  int hud_short_text;                                  /* 1: smart 20-char HUD street name formatting (default 1) */
+  int dim_media_banner;                                /* 0: suppress native Sensus DIM media banner while Live Map is active (default 0); 1: allow */
+  int hud_switch_ms;                                   /* ms to wait after q_guide before switching HUD arrow (1000..4000, default 1800) */
 } settings;
 extern settings g_set;
 void settings_load(void);
@@ -128,6 +134,8 @@ void session_key(int code);                            /* down and up */
 int session_voice(void);                               /* see aa_voice */
 void session_touch_tick(void);                          /* now and then: fingers that went are told */
 void session_touch(int kind, int id, int x, int y);    /* kind 0 down, 1 up, 2 moved, 3: that was all of a move; x, y within the picture on the screen, in 1/10000 */
+void session_apply_latency(void);                      /* apply g_set.latency_mode to fingers and graph30 */
+int session_touching(void);                            /* 1: a touch occurred within the last 400 ms */
 void session_show(void);
 void session_video_again(void);
 int  car_small_display(void);                           /* 1: the car says it has the 8-inch one, which shows no picture of an app. Never on an IHU 3.0 */
@@ -152,7 +160,7 @@ void session_screen(int ours);                         /* the picture can be see
 void session_part(int part);                           /* how much of its height, from the top, in 1/10000: the small view is wide, and the phone is asked to fit into it */
 
 enum { ID_GOOD = 1, ID_UNUSABLE, ID_MISSING };         /* 0: not looked yet */
-typedef struct { int stage, video_bad, connected, projecting, stock_app, identity, sign, guiding, playing, exit, exit_angle;      /* exit: of the roundabout, 0: none. exit_angle: the angle its exit is drawn at, 1..360, the phone's; 0: it gave none, and then no exit is named or drawn */
+typedef struct { int stage, video_bad, connected, projecting, stock_app, identity, sign, guiding, playing, exit, exit_angle, merge_side;      /* exit: of the roundabout, 0: none. exit_angle: the angle its exit is drawn at, 1..360, the phone's; 0: it gave none, and then no exit is named or drawn */
                  char head[80], detail[260], turn[170], distance[60], title[170], artist[170], album[170], phone[120], lanes[64]; } ui_state;
 void session_ui(ui_state *u);
 void ui_far(char *to, int cap, const ui_state *u);     /* how far, and the exit of a roundabout: "350 m, exit 2" */
@@ -214,6 +222,8 @@ void car_start(void);
 void car_processes(int all);                           /* writes to the log what runs, and looks for the car's own Android Auto */
 extern volatile int car_stock_app;
 u32 car_process_id(const char *name);                  /* 0: it does not run, or more than once */
+int car_process_modules(u32 pid, char *to, int cap);   /* -1 on error, else module count */
+int car_module_range(const char *name, BYTE **base, u32 *bytes);
 void *qvi(const char *name);                           /* a function of QtVictoriaIF.dll */
 
 /* ---- dim.c: the driver display ---- */
@@ -266,6 +276,10 @@ void hud_check(void);                                  /* at the start, as guide
 void hud_dare(void);
 void hud_start(void);                                  /* if the setting asks for it; once */
 void hud_end(void);
+void hud_status(char *to, int cap);
+void hud_diag(char *to, int cap);
+int hud_dump_slots(char *to, int cap);
+void hud_crash_release(void);
 void plane_fade(void);                                  /* a day<->night change: dip the live map through black, so it does not flash the driver */
 
 /* ---- wheel.c: the voice button on the steering wheel ---- */

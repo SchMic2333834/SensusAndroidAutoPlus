@@ -14,7 +14,7 @@
  * Nothing of the unit is used here. One thread at a time. */
 #pragma once
 
-enum { FINGERS_MOST = 10, FINGERS_SENT = 2, FINGERS_HOLD_MS = 80 };
+enum { FINGERS_MOST = 10, FINGERS_SENT = 2, FINGERS_HOLD_MS = 80, FINGERS_HOLD_ONE_MS = 25 };
 typedef struct { unsigned id; int x, y; } finger_seen;          /* one contact as the screen reports it; id: the screen's own number for it */
 typedef struct { int id, x, y; } finger_told;                   /* one finger as the phone knows it; id 0 or 1 */
 
@@ -24,6 +24,7 @@ typedef void (*fingers_tell)(void *ctx, int action, int which, const finger_told
 
 typedef struct { unsigned samples, moves, crossed, mirrored, found_again, jumps, left_out; } fingers_count;     /* since fingers_reset, for the log */
 
+void fingers_set_hold(unsigned one_ms);                        /* single-finger drag release hold in ms (two-finger always uses FINGERS_HOLD_MS) */
 void fingers_reset(int wide);                                   /* wide: the width of the area in its own units; the distances below follow it */
 void fingers_sample(const finger_seen *seen, int n, unsigned now_ms, fingers_tell tell, void *ctx);      /* all contacts that are down now */
 void fingers_tick(unsigned now_ms, fingers_tell tell, void *ctx);          /* now and then without a sample: those that went are told */

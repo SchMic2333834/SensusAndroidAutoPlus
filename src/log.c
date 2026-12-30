@@ -133,18 +133,151 @@ static int fetch(const wchar_t *stick, const wchar_t *name, const wchar_t *as)
   return put == n;
 }
 
+static int copy_file_to_stick(const wchar_t *src, const wchar_t *dst)
+{
+  static u8 copy_buf[16384];
+  HANDLE in = CreateFileW(src, GENERIC_READ, 3 /* FILE_SHARE_READ | FILE_SHARE_WRITE */, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if (in == INVALID_HANDLE_VALUE) { LOGE("[stick] cannot open %S for reading, error %u", src, GetLastError()); return -1; }
+  HANDLE dst_h = CreateFileW(dst, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if (dst_h == INVALID_HANDLE_VALUE) { DWORD e = GetLastError(); CloseHandle(in); LOGE("[stick] cannot create %S, error %u", dst, e); return -1; }
+  int total = 0, failed = 0;
+  DWORD got = 0, put = 0;
+  for (;;) {
+    if (!ReadFile(in, copy_buf, sizeof copy_buf, &got, 0)) { LOGE("[stick] read error on %S, error %u", src, GetLastError()); failed = 1; break; }
+    if (!got) break;
+    if (!WriteFile(dst_h, copy_buf, got, &put, 0) || put != got) { LOGE("[stick] write error on %S, error %u", dst, GetLastError()); failed = 1; break; }
+    total += (int)put;
+  }
+  FlushFileBuffers(dst_h);
+  CloseHandle(dst_h);
+  CloseHandle(in);
+  return failed ? -1 : total;
+}
+
+static int number_of(const wchar_t *name);
+static void dump_hud_to_stick(const wchar_t *stick)
+{
+  static char diag_buf[2048];
+  static char mod_buf[16384];
+  static wchar_t dst[340], src[340];
+  LOG("[stick] dump_hud.txt found on %S: exporting HUD diagnostics", stick);
+  u32 pid = 0;
+  for (int i = 0; i < 10 && !pid; i++) {
+    pid = car_process_id("DIMManager.exe");
+    if (!pid) Sleep(200);
+  }
+  wsprintfW(dst, L"\\%s\\%s\\hud_diag.txt", stick, APP_FOLDER);
+  hud_diag(diag_buf, sizeof diag_buf);
+  DWORD len = (DWORD)strlen(diag_buf), put = 0;
+  HANDLE h = CreateFileW(dst, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if (h != INVALID_HANDLE_VALUE) {
+    WriteFile(h, diag_buf, len, &put, 0);
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    LOG("[stick] hud_diag.txt written, %u bytes", put);
+  } else {
+    LOGE("[stick] cannot create hud_diag.txt, error %u", GetLastError());
+  }
+  if (pid) {
+    int nmods = car_process_modules(pid, mod_buf, sizeof mod_buf);
+    if (nmods >= 0) {
+      wsprintfW(dst, L"\\%s\\%s\\dim_modules.txt", stick, APP_FOLDER);
+      DWORD mlen = (DWORD)strlen(mod_buf), mput = 0;
+      HANDLE mh = CreateFileW(dst, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+      if (mh != INVALID_HANDLE_VALUE) {
+        WriteFile(mh, mod_buf, mlen, &mput, 0);
+        FlushFileBuffers(mh);
+        CloseHandle(mh);
+        LOG("[stick] dim_modules.txt written: %d modules, %u bytes", nmods, mput);
+      } else {
+        LOGE("[stick] cannot create dim_modules.txt, error %u", GetLastError());
+      }
+    } else {
+      LOGE("[stick] car_process_modules(%x) failed", pid);
+    }
+  } else {
+    LOG("[stick] DIMManager.exe process not found");
+  }
+  to_disk();
+  wsprintfW(dst, L"\\%s\\%s\\view.log", stick, APP_FOLDER);
+  int log_n = copy_file_to_stick(file, dst);
+  if (log_n >= 0) LOG("[stick] view.log copied, %d bytes", log_n);
+  wsprintfW(src, L"\\HDD3\\homebrew\\logs\\%s\\view.log", APP_FOLDER);
+  if (ihu_file_exists(src)) {
+    wsprintfW(dst, L"\\%s\\%s\\shared-view.log", stick, APP_FOLDER);
+    int slog_n = copy_file_to_stick(src, dst);
+    if (slog_n >= 0) LOG("[stick] shared-view.log copied, %d bytes", slog_n);
+  }
+  for (int v = 1; v <= 5; v++) {
+    wsprintfW(src, L"\\HDD3\\homebrew\\logs\\%s\\view.%d.log", APP_FOLDER, v);
+    if (ihu_file_exists(src)) {
+      wsprintfW(dst, L"\\%s\\%s\\shared-view-%d.log", stick, APP_FOLDER, v);
+      int vn = copy_file_to_stick(src, dst);
+      if (vn >= 0) LOG("[stick] shared-view-%d.log copied, %d bytes", v, vn);
+    }
+  }
+  {
+    int nums[6] = { -1, -1, -1, -1, -1, -1 };
+    WIN32_FIND_DATAW fd;
+    HANDLE fh = FindFirstFileW(pattern, &fd);
+    if (fh != INVALID_HANDLE_VALUE) {
+      do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        int n = number_of(fd.cFileName);
+        if (n < 0) continue;
+        for (int j = 0; j < 6; j++) {
+          if (n > nums[j]) {
+            for (int k = 5; k > j; k--) nums[k] = nums[k - 1];
+            nums[j] = n;
+            break;
+          }
+        }
+      } while (FindNextFileW(fh, &fd));
+      FindClose(fh);
+    }
+    for (int j = 0; j < 6; j++) {
+      if (nums[j] < 0) continue;
+      wsprintfW(src, L"%s\\view-%04d.log", dir, nums[j]);
+      if (ihu_file_exists(src)) {
+        wsprintfW(dst, L"\\%s\\%s\\data-view-%04d.log", stick, APP_FOLDER, nums[j]);
+        int dn = copy_file_to_stick(src, dst);
+        if (dn >= 0) LOG("[stick] data-view-%04d.log copied, %d bytes", nums[j], dn);
+      }
+    }
+  }
+  {
+    static char slot_buf[8192];
+    int sn = hud_dump_slots(slot_buf, sizeof slot_buf);
+    wsprintfW(dst, L"\\%s\\%s\\funcdb_slots.txt", stick, APP_FOLDER);
+    HANDLE sh = CreateFileW(dst, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (sh != INVALID_HANDLE_VALUE) {
+      DWORD sput = 0;
+      WriteFile(sh, slot_buf, (DWORD)sn, &sput, 0);
+      FlushFileBuffers(sh);
+      CloseHandle(sh);
+      LOG("[stick] funcdb_slots.txt written, %u bytes", sput);
+    } else {
+      LOGE("[stick] cannot create funcdb_slots.txt, error %u", GetLastError());
+    }
+  }
+  LOG("[stick] HUD diagnostic export finished");
+}
+
 static void take_from(const wchar_t *stick)
 {
   static const wchar_t *const pairs[][2] = { { L"headunit.crt", L"headunit.key" }, { L"identity-cert.pem", L"identity-key.pem" } };
+  static wchar_t flag[340];
   fetch(stick, L"settings.txt", L"settings.txt");
   for (int i = 0; i < 2; i++) {
     int a = fetch(stick, pairs[i][0], L"user-cert.pem"), b = fetch(stick, pairs[i][1], L"user-key.pem");
-    if (a && b) { session_identity(); return; }
+    if (a && b) { session_identity(); break; }
     if (a || b) LOGE("[stick] both files are needed: %S and %S", pairs[i][0], pairs[i][1]);
   }
+  wsprintfW(flag, L"\\%s\\%s\\dump_hud.txt", stick, APP_FOLDER);
+  if (ihu_file_exists(flag)) dump_hud_to_stick(stick);
 }
 
-static void sticks(void)                               /* read only: nothing of ours is written to a stick */
+static void sticks(void)                               /* read only unless dump_hud.txt asks for HUD diagnostics */
 {
   static int before;
   wchar_t w[340];
@@ -212,6 +345,7 @@ static LONG on_crash(void **info)
   if (!fatal_exception(r)) return 0;
   if (__sync_lock_test_and_set(&in_crash, 1)) return 0;
   plane_crash();                                       /* the driver display first: it may be reading memory of ours */
+  hud_crash_release();                                 /* release DIMManager FunctionDB flip wait if mid-inject */
   if (__sync_fetch_and_add(&count, 1) <= 5 && out != INVALID_HANDLE_VALUE) {
     u32 sp = c[14];
     int words = readable_words(sp);
