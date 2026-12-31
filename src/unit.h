@@ -54,8 +54,7 @@ typedef struct {
   int dpi;                                             /* what the phone is told, whatever the picture is; 0: as size says */
   int from_car_start;                                  /* the service that keeps the car's own Android Auto from the phone while the app is closed. 0: on an IHU 3.0 only, 1: on, 2: off */
   int decoder_30;                                      /* an IHU 3.0. 0: the unit's own filters and video plane (graph30.c), 1: vdp.c, a test */
-  int map_card;                                        /* 1: the phone draws the next turn into its live map itself, as a large card: the navigation app's own, which knows
-                                                          a roundabout's exit where the message for our card does not (Waze). On the Advanced screen as "Turn by turn" */
+  int map_card;                                        /* 0: our card, 1: app's card, 2: none (hide both, e.g. with Sensus DIM nav / HUD). On the Driver display screen as "Turn by turn" */
   int wifi_aac;                                        /* 1: over Wi-Fi the music is asked for as AAC, which is much smaller; switched off by itself with a phone that sends none that can be used */
   int card_transparency;                               /* of the card with the next turn on the live map (strip.c), in percent: 0 hides the map behind it, 100 leaves only what is written */
   int live_dpi;                                        /* how large things are on the live map; 140 is what was seen in a car */
@@ -84,8 +83,12 @@ typedef struct {
   int hud_lanes;                                       /* 1: show lane guidance on HUD via TbTPic_LaneInfo (default 0; IHU 3.0 GetHeadUpDisplay=2 has no HUD lane bar) */
   int hud_short_text;                                  /* 1: smart 20-char HUD street name formatting (default 1) */
   int dim_media_banner;                                /* 0: suppress native Sensus DIM media banner while Live Map is active (default 0); 1: allow */
-  int hud_switch_ms;                                   /* ms to wait after q_guide before switching HUD arrow (1000..4000, default 1800) */
+  int hud_switch_ms;                                   /* ms to wait after q_guide before switching HUD arrow (1000..4000, default 2400) */
   int dim_tbt_mode;                                    /* Sensus DIM stock-nav TbT card: 0 show, 1 HUD only (default), 2 hide DIM text only */
+  int hud_map_bottom;                                  /* live DIM map bottom inset (px of 480) while HUD Queue is active: 0 off, 72..240 (default 136) */
+  int hud_map_margin;                                  /* 0: off, 1: static when HUD Queue is enabled [default] */
+  int hud_preload;                                     /* 1: pre-draw 7 common HUD arrows ahead [default], 0: draw on demand */
+  int hud_dist_mode;                                   /* HUD turn visibility distance: 0 Always [default], 1 <=1 km, 2 <=500 m, 3 Never */
 } settings;
 extern settings g_set;
 void settings_load(void);

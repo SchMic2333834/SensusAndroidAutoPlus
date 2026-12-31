@@ -115,6 +115,10 @@ Item {
     property int hudShortText: 1                    // 1: shorten long street names on HUD
     property int dimMediaBanner: 0                  // 0: suppress native Sensus DIM media popup over live map
     property int dimTbtMode: 1                      // 0: show, 1: HUD only, 2: hide DIM text only
+    property int hudMapMargin: 1                    // 0: off, 1: static
+    property int hudMapBottom: 136                  // 72..224 px inset above bottom bar
+    property int hudPreload: 1                      // 1: pre-draw 7 common HUD arrows ahead
+    property int hudDistMode: 0                     // 0: always, 1: <=1 km, 2: <=500 m, 3: never
     property int carPosition: 0                     // 1: the phone is offered the position from the car's own GPS; not on an IHU 3.0
     property int turnPictures: 1                    // 1: a roundabout is shown with the navigation app's own picture
     property int voiceVolume: 175                   // how loud directions and the assistant are beside the music, in percent of how the phone sends them
@@ -384,7 +388,7 @@ Item {
                 Slide { objectName: "transparency"; visible: rows.mapped && plane.turnCard === 0; width: parent.width; height: 112; name: "Transparency"; hint: "Turn card on the map"; now: plane.transparency; onPicked: plane.command(16, value) }
                 Card {
                     objectName: "turnCard"; visible: rows.mapped; width: parent.width; height: 88
-                    Choice { width: parent.width; height: 88; name: "Turn by turn"; values: [0, 1]; texts: ["Ours", "App's"]; now: plane.turnCard; onPicked: plane.command(25, value) }
+                    Choice { width: parent.width; height: 88; name: "Turn by turn"; values: [0, 1, 2]; texts: ["Ours", "App's", "None"]; now: plane.turnCard; onPicked: { if (value !== now) { plane.command(25, value); plane.askAnew(); } } }
                 }
                 Card {
                     objectName: "hudGuidance"; width: parent.width; height: 116
@@ -531,13 +535,23 @@ Item {
                     Choice { width: parent.width; height: 88; name: "DIM theme"; values: [0, 1, 2]; texts: ["Auto", "Light", "Dark"]; now: plane.mapTheme; onPicked: { if (value !== now) { plane.command(30, value); plane.askAnew(); } } }
                 }
                 Flip { objectName: "dimFast"; visible: plane.oldUnit30 === 1; width: parent.width; height: 96; name: "Fast DIM decode"; hint: "Skip deblocking (faster, slightly softer)"; now: plane.dimFast; onPicked: { plane.command(31, value); plane.askAnew(); } }
-                Flip { objectName: "hudLanes"; width: parent.width; height: 96; name: "HUD lane guidance"; hint: "Show lane arrows under the HUD turn arrow"; now: plane.hudLanes; onPicked: plane.command(37, value) }
+                Flip { objectName: "hudPreload"; width: parent.width; height: 96; name: "Pre-draw HUD arrows"; hint: "Keep common arrows ready for instant turns"; now: plane.hudPreload; onPicked: plane.command(43, value) }
+                Card {
+                    objectName: "hudDistMode"; width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "HUD turns"; values: [0, 1, 2, 3]; texts: ["Always", "1 km", "500 m", "Never"]; now: plane.hudDistMode; onPicked: plane.command(44, value) }
+                }
+                Flip { objectName: "hudLanes"; width: parent.width; height: 96; name: "DIM lane guidance"; hint: "Show lane arrows on Sensus DIM bar (with Show)"; now: plane.hudLanes; onPicked: plane.command(37, value) }
                 Flip { objectName: "hudShortText"; width: parent.width; height: 96; name: "Compact HUD text"; hint: "Shorten long street names to fit the HUD"; now: plane.hudShortText; onPicked: plane.command(38, value) }
                 Flip { objectName: "dimMediaBanner"; visible: rows.mapped; width: parent.width; height: 96; name: "Sensus DIM media"; hint: "Allow car's native media popup over live map"; now: plane.dimMediaBanner; onPicked: plane.command(39, value) }
                 Card {
                     objectName: "dimTbtMode"; width: parent.width; height: 88
                     Choice { width: parent.width; height: 88; name: "Sensus DIM nav"; values: [1, 2, 0]; texts: ["HUD only", "No text", "Show"]; now: plane.dimTbtMode; onPicked: plane.command(40, value) }
                 }
+                Card {
+                    objectName: "hudMapMargin"; visible: rows.mapped; width: parent.width; height: 88
+                    Choice { width: parent.width; height: 88; name: "HUD map margin"; values: [1, 0]; texts: ["Static", "Off"]; now: plane.hudMapMargin; onPicked: { if (value !== now) { plane.command(41, value); plane.askAnew(); } } }
+                }
+                Slide { objectName: "hudMapBottom"; visible: rows.mapped && plane.hudMapMargin === 1; width: parent.width; height: 100; name: "HUD bottom margin"; hint: "Inset above bar (px)"; now: plane.hudMapBottom; lo: 72; hi: 224; by: 8; unit: ""; onPicked: { plane.command(42, value); plane.askAnew(); } }
                 Slide { objectName: "liveMapDpi"; width: parent.width; height: 100; name: "Live map DPI"; hint: "Smaller shows more map"; now: plane.liveMapDpi; lo: 80; hi: 240; by: 10; unit: ""; onPicked: { plane.command(32, value); plane.askAnew(); } }
                 Flip { objectName: "hideClock"; width: parent.width; height: 96; name: "Hide AA clock"; hint: "Hide phone clock on main screen"; now: plane.hideClock; onPicked: { plane.command(33, value); plane.askAnew(); } }
                 Flip { objectName: "wifiAac"; width: parent.width; height: 96; name: "Wi-Fi AAC audio"; hint: "Less Wi-Fi bandwidth for music"; now: plane.wifiAac; onPicked: { plane.command(34, value); plane.askAnew(); } }

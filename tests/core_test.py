@@ -36,7 +36,7 @@ def build():
     dll = os.path.join(OUT, "core.dll")
     rsp = os.path.join(OUT, "link.rsp")
     open(rsp, "w").write("\n".join('"%s"' % o.replace("\\", "/") for o in objs))
-    names = "aa_new aa_identity aa_start aa_feed aa_next_out aa_tick aa_bye aa_drop aa_stage_of aa_touch aa_key aa_voice aa_map aa_map_again aa_map_done aa_video_focus aa_video_done aa_audio_focus aa_driving aa_night aa_location aa_mic id_make pb_text aac_size aac_init aac_reset aac_push aac_trouble fingers_set_hold fingers_reset fingers_sample fingers_tick fingers_let_go fingers_down fingers_counted"
+    names = "aa_new aa_identity aa_start aa_feed aa_next_out aa_tick aa_bye aa_drop aa_stage_of aa_touch aa_key aa_voice aa_map aa_map_again aa_map_done aa_map_layout aa_map_layout_trouble aa_map_layout_reset aa_video_focus aa_video_done aa_audio_focus aa_driving aa_night aa_location aa_mic id_make pb_text aac_size aac_init aac_reset aac_push aac_trouble fingers_set_hold fingers_reset fingers_sample fingers_tick fingers_let_go fingers_down fingers_counted"
     d = os.path.join(OUT, "core.def")
     open(d, "w").write("EXPORTS\n" + "\n".join(names.split()) + "\n")
     subprocess.check_call(zig + ["cc", "-shared", "-o", dll, "@" + rsp] + ([d] if os.name == "nt" else []))
@@ -499,6 +499,34 @@ def main():
     p.frame(0, LAST | CRYPT, ct2)
     talk(u, p)
     check("unknown channel interleaved during fragmented control message keeps control intact", u.stage == RUNNING and p.last(0, 12) == [(1, 424242)], (u.stage, p.last(0, 12)))
+
+    # ---- dynamic map layout (0x8009 on CH_MAP): stripped payload, 3000 ms gate, 1-strike < 12000 ms fallback ----
+    u.map_layout_reset()
+    ml_live = dict(map_dpi=140, map_w=640, map_beside=1, map_theme=2, map_edge_x=80, map_edge_top=44, map_edge_y=72)
+    p = told(protocol=43, **ml_live); p.open_all(); talk(u, p)
+    p.message(11, 0x8001, pb((1, 1), (2, 0))); talk(u, p)
+    u.map_layout(96, 44, 168); talk(u, p)
+    check("map layout (8009) waits 3000 ms after CH_MAP start", p.last(11, 0x8009) is None, p.last(11, 0x8009))
+    u.now += 3100; u.tick(); talk(u, p)
+    ml = p.last(11, 0x8009)
+    ml_ui = dict(unpb(one(ml, 1))) if ml else {}
+    ml_sub = lambda k: dict(unpb(ml_ui[k])) if k in ml_ui else {}
+    check("map layout (8009) sends stripped insets without theme (4) or ours (5)",
+          ml is not None and 4 not in ml_ui and 5 not in ml_ui
+          and ml_sub(1) == {1: 0, 2: 0, 3: 80, 4: 80}
+          and ml_sub(2) == {1: 44, 2: 168, 3: 96, 4: 96}
+          and ml_sub(3) == {1: 44, 2: 168, 3: 96, 4: 96}, (ml, ml_ui))
+    u.now += 5200; u.drop("silent")
+    check("map layout trouble triggers on first drop within 12000 ms", u.map_layout_trouble() == 1, u.map_layout_trouble())
+    p = told(protocol=43, **ml_live); p.open_all(); talk(u, p)
+    p.message(11, 0x8001, pb((1, 1), (2, 0))); talk(u, p)
+    u.map_layout(96, 44, 168); u.now += 3100; u.tick(); talk(u, p)
+    check("map layout (8009) is suppressed after trouble", p.last(11, 0x8009) is None, p.last(11, 0x8009))
+    u.map_layout_reset()
+    check("map layout trouble resets cleanly", u.map_layout_trouble() == 0, u.map_layout_trouble())
+    u.tick(); talk(u, p)
+    check("map layout (8009) sends again after reset", p.last(11, 0x8009) is not None, p.last(11, 0x8009))
+    u.drop("done")
 
     # ---- nonsense must not bring it down ----
     for i in range(400):

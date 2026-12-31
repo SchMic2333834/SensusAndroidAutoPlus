@@ -12,6 +12,7 @@
  *   - Never force-resets OFF_SYNC while syncWord == 2 (server actively inside DoAction). */
 #include "unit.h"
 #include "round.h"
+#include "arrows.h"
 
 static volatile int closing, state;                    /* state 0: thread not begun, 1: running */
 static char status_line[120];
@@ -29,13 +30,17 @@ static void set_status(const char *f, ...)
   status_line[i] = 0;
 }
 
+static volatile int disc_busy, disc_done;
+static DWORD disc_at;
+
 void hud_check(void)
 {
   wchar_t w[320];
   wsprintfW(w, L"%shud.try", g_data);
   DeleteFileW(w);                                      /* clear any stale marker from prior builds */
 }
-void hud_dare(void) { status_line[0] = 0; }
+static u64 q_slots_mask, q_slot_bad;
+void hud_dare(void) { status_line[0] = 0; q_slot_bad = 0; disc_done = 0; disc_at = 0; }
 
 /* ---- shared car config helper ---- */
 static int fitted(int *missing)                        /* 2, 4, 5 are head-up displays, 0 none */
@@ -100,6 +105,7 @@ static int map_dir(int sign, int merge_side, int exit_angle, DWORD *sym, DWORD *
     }
     case AA_SIGN_STRAIGHT:
     case AA_SIGN_THERE:
+      *rdir = 0u; *cdsp = 0u; return 1;                /* straight-up arrow so HUD/DIM nav layout stays active */
     case AA_SIGN_FERRY:
     default:
       *rdir = 0u; *cdsp = 0u; return 0;
@@ -213,13 +219,16 @@ static const DWORD CLEAR[] = {
 #define CLEAR_WORDS (DWORD)(sizeof CLEAR / sizeof CLEAR[0])
 
 #define ITEMS 10
-static const DWORD IT_ID[16]           = { 1,2,3,4,5,6,7,8,9,10, 0,0,0,0,0,0 };
-static const DWORD IT_TYPE_ARROW[16]   = { 1,1,1,0x21,0x26,0x27,0,1,0x2A,0x2C, 0,0,0,0,0,0 };
-static const DWORD IT_TYPE_NEUTRAL[16]     = { 1,1,1,0,0,0,0,1,0,0,       0,0,0,0,0,0 };
-static const DWORD IT_TYPE_HUD_ONLY[16]    = { 0,0,0,0,0,0,0,1,0x2A,0x2C, 0,0,0,0,0,0 };
-static const DWORD IT_TYPE_HUD_NEUTRAL[16] = { 0,0,0,0,0,0,0,1,0,0,       0,0,0,0,0,0 };
-static const DWORD IT_ALIGN[16]        = { 0,0,0,1,1,1,1,1,1,1, 0,0,0,0,0,0 };
-static const DWORD IT_TRUN[16]         = { 1,1,1,1,1,1,1,1,1,1, 0,0,0,0,0,0 };
+#define ITEMS_HUD_ONLY 3
+static const DWORD IT_ID[16]               = { 1,2,3,4,5,6,7,8,9,10, 0,0,0,0,0,0 };
+static const DWORD IT_ID_HUD_ONLY[16]      = { 8,9,10,0,0,0,0,0,0,0, 0,0,0,0,0,0 };
+static const DWORD IT_TYPE_ARROW[16]       = { 1,1,1,0x21,0x26,0x27,0,1,0x2A,0x2C, 0,0,0,0,0,0 };
+static const DWORD IT_TYPE_NEUTRAL[16]     = { 1,1,1,0,0,0,0,1,0,0,                0,0,0,0,0,0 };
+static const DWORD IT_TYPE_HUD_ONLY[16]    = { 1,0x2A,0x2C,0,0,0,0,0,0,0,          0,0,0,0,0,0 };
+static const DWORD IT_TYPE_HUD_NEUTRAL[16] = { 1,0,0,0,0,0,0,0,0,0,                0,0,0,0,0,0 };
+static const DWORD IT_ALIGN[16]            = { 0,0,0,1,1,1,1,1,1,1, 0,0,0,0,0,0 };
+static const DWORD IT_ALIGN_HUD[16]        = { 1,1,1,0,0,0,0,0,0,0, 0,0,0,0,0,0 };
+static const DWORD IT_TRUN[16]             = { 1,1,1,1,1,1,1,1,1,1, 0,0,0,0,0,0 };
 #define NAME_NEXT 0
 #define NAME_DIST 1
 #define NAME_ROAD 2
@@ -228,12 +237,10 @@ static const DWORD IT_TRUN[16]         = { 1,1,1,1,1,1,1,1,1,1, 0,0,0,0,0,0 };
 static volatile BYTE *q_base;
 static HANDLE q_map, q_mtx, q_funcwait, q_wake;
 static volatile int q_ready, q_in_inject;
+static int q_no_wake_streak, q_tripped;
 static int q_active, q_hud_kind = -1;
 static int q_slot = -1, q_ebid = -1, q_reg_slot = -1, q_passive_slot = -1;
 static int q_dim_conn = -1, q_dim_size = -1, q_hud_stt = -1;
-static u64 q_slots_mask, q_slot_bad;
-static DWORD q_seq_hwm = HUD_ROUTE;
-static DWORD q_reap_min = HUD_ROUTE + 1u;
 
 static inline DWORD q_funcid(DWORD idx) { return ((DWORD)q_ebid << 16) | (idx & 0xFFFFu); }
 
@@ -246,7 +253,6 @@ static inline DWORD q_funcid(DWORD idx) { return ((DWORD)q_ebid << 16) | (idx & 
 typedef struct { void *base, *first; u32 first_protect, size, state, protect, type; } vmem_info;
 static DWORD (*ce_vquery)(const void *, vmem_info *, DWORD);
 static HANDLE (*ce_load_ex)(LPCWSTR, HANDLE, DWORD);
-static volatile int disc_busy, disc_done;
 
 typedef struct {
   int exists;
@@ -552,6 +558,7 @@ static void q_discover_slot(int force)
 
   /* Pass A: passive read-only inspection of UI_FUNCDB_QUEUE_FUNCTION_00..39 */
   int passive_hits = 0, passive_first = -1;
+  int dimc_hits = 0, dimc_first = -1;
   for (int s = 0; s < MAX_SLOTS; s++) {
     wchar_t nm[48];
     wsprintfW(nm, L"UI_FUNCDB_QUEUE_FUNCTION_%02d", s);
@@ -580,11 +587,12 @@ static void q_discover_slot(int force)
       const BYTE *buf = snap + OFF_DATA;
       u32 blen = QMAP_BYTES - OFF_DATA;
 
-      const char *tags[] = { "[DIM-C]", "TbTArea", "SoundArea", "NAVI_Full", "HUDStt", "DimSize", "Android Auto+" };
+      const char *tags[] = { "[DIM-C]", "TbTArea", "SoundArea", "NAVI_Full", "HUDStt", "DimSize" };
       int matched = 0, to = 0;
       for (int t = 0; t < (int)(sizeof tags / sizeof *tags); t++) {
         if (contains_u16_ascii(buf, blen, tags[t])) {
           matched = 1;
+          if (t == 0) { dimc_hits++; if (dimc_first < 0) dimc_first = s; }
           to += fmt(g_slots[s].tag + to, (int)sizeof g_slots[s].tag - to, "%s%s", to ? "," : "", tags[t]);
         }
       }
@@ -598,6 +606,7 @@ static void q_discover_slot(int force)
     CloseHandle(hm);
   }
   if (passive_hits == 1) q_passive_slot = passive_first;
+  else if (dimc_hits == 1) q_passive_slot = dimc_first;
 
   /* Pass B: UICommonLib.dll live shared-memory registry lookup (read-only) */
   static const wchar_t *const static_reg_names[] = {
@@ -617,10 +626,10 @@ static void q_discover_slot(int force)
   }
   if (!reg_ok) scan_uicommonlib_for_registry();
 
-  LOG("[hud] Discovery done: mask=%x_%08x reg_slot=%d passive_slot=%d (hits=%d)",
-      (u32)(q_slots_mask >> 32), (u32)q_slots_mask, q_reg_slot, q_passive_slot, passive_hits);
+  LOG("[hud] Discovery done: mask=%x_%08x reg_slot=%d passive_slot=%d (hits=%d dimc=%d)",
+      (u32)(q_slots_mask >> 32), (u32)q_slots_mask, q_reg_slot, q_passive_slot, passive_hits, dimc_hits);
 
-  disc_done = 1;
+  if (q_reg_slot >= 0 || q_passive_slot >= 0) disc_done = 1;
   __atomic_store_n(&disc_busy, 0, __ATOMIC_RELEASE);
 }
 
@@ -639,13 +648,26 @@ void hud_crash_release(void)
   }
 }
 
+static void q_note_miss(const char *reason)
+{
+  q_no_wake_streak++;
+  if (q_no_wake_streak >= 2) {
+    q_tripped = 1;
+    q_active = 0;
+    LOGE("[hud] Queue slot %02d: DIMManager missed %d consecutive replies (%s); HUD paused until restart",
+         q_slot, q_no_wake_streak, reason);
+    set_status("Queue [s%02d]: paused (no reply)", q_slot);
+  }
+}
+
 static int q_call(const DWORD *words, DWORD nwords, DWORD *ret_val, DWORD *ret_bytes)
 {
-  DWORD i, bytes = nwords * 4, sw;
+  DWORD i, bytes = nwords * 4, sw, cur = 0;
   int released = 0;
 
   if (ret_val) *ret_val = 0;
   if (ret_bytes) *ret_bytes = 0;
+  if (q_tripped) return 0;
   if (!q_base || !q_mtx || !q_funcwait || !q_wake) return 0;
   if (nwords == 0 || bytes > QCAP_BYTES) return 0;
   if (WaitForSingleObject(q_mtx, 2000) != 0) { LOGE("[hud] Queue mutex held; skipped"); return 0; }
@@ -662,7 +684,7 @@ static int q_call(const DWORD *words, DWORD nwords, DWORD *ret_val, DWORD *ret_b
 
   for (i = 0; i < 1000u; i++) {                        /* up to 5.0 s */
     sw = LD(OFF_SYNC);
-    if (sw == 0) { q_in_inject = 0; return 1; }
+    if (sw == 0) { q_in_inject = 0; q_no_wake_streak = 0; return 1; }
     if (sw == 4 && !released) {
       if (WaitForSingleObject(q_mtx, 2000) == 0) {
         if (LD(OFF_SYNC) == 4) {
@@ -683,12 +705,13 @@ static int q_call(const DWORD *words, DWORD nwords, DWORD *ret_val, DWORD *ret_b
       q_in_inject = 0;
       LOGE("[hud] Queue slot %02d: DimManager did not wake; restored sync=0", q_slot);
       set_status("Queue [s%02d]: no wake", q_slot);
+      q_note_miss("no wake");
       return 0;
     }
     Sleep(5);
   }
   if (WaitForSingleObject(q_mtx, 2000) == 0) {
-    DWORD cur = LD(OFF_SYNC);
+    cur = LD(OFF_SYNC);
     if (cur == 1) {
       ST(OFF_SYNC, 0);
       ReleaseMutex(q_mtx);
@@ -705,6 +728,12 @@ static int q_call(const DWORD *words, DWORD nwords, DWORD *ret_val, DWORD *ret_b
     }
   }
   q_in_inject = 0;
+  if (released) {
+    q_no_wake_streak = 0;
+  } else {
+    LOGE("[hud] Queue slot %02d: DimManager timed out (sync=%u)", q_slot, cur);
+    q_note_miss("timeout");
+  }
   return released;
 }
 
@@ -726,7 +755,11 @@ static void q_close_handles(void)
 static int q_open(void)
 {
   if (q_ready) return 1;
-  q_discover_slot(0);
+  DWORD now = GetTickCount();
+  if (!disc_done && (!disc_at || now - disc_at >= 3000u)) {
+    disc_at = now | 1u;
+    q_discover_slot(0);
+  }
 
   /* Strict zero-guessing rule: only use a positively identified slot (registry > unique passive). */
   int cand = -1;
@@ -1132,14 +1165,14 @@ static int parse_dist_m(const char *s)
   return (int)m;
 }
 
-static int q_guide(DWORD sym, DWORD rdir, DWORD cdir, DWORD cdsp, DWORD kl, const char *lanes_s, DWORD seq)
+static int q_guide(DWORD sym, DWORD rdir, DWORD cdir, DWORD cdsp, DWORD kl, const char *lanes_s, DWORD route, DWORD cross)
 {
   static DWORD g[GUIDE_WORDS];
   DWORD lcnt = 0, lavail[16], lroute[16], lhigh[16];
   memcpy(g, GUIDE, sizeof g);
   g[0]          = q_funcid(0x000Du);
-  g[W_CROSSNO]  = HUD_CROSS;
-  g[W_ROUTESEQ] = seq;
+  g[W_CROSSNO]  = cross;
+  g[W_ROUTESEQ] = route;
   g[W_SYMTYPE]  = sym;
   g[W_CONNDIR]  = cdir;
   g[W_ROUTEDIR] = rdir;
@@ -1161,12 +1194,15 @@ static int q_guide(DWORD sym, DWORD rdir, DWORD cdir, DWORD cdsp, DWORD kl, cons
 #define HUD_AMB_ARROW 0u
 #define HUD_AMB_HIDE  2u
 
-static int q_tbt(const char *dist, const char *road, const DWORD *it_type, DWORD crossNo, DWORD ambNo, int combined, DWORD seq)
+static int q_tbt(const char *dist, const char *road, const DWORD *it_type, DWORD route, DWORD crossNo, DWORD ambNo, int combined)
 {
   static DWORD a[6 + 6 * 16 + 16 * 128 + 5];
   static u16 names16[16][180];
   static char both[240];
   int len[16], i, w = 0;
+  int hud_only = (g_set.dim_tbt_mode == 1);
+  const DWORD *it_id = hud_only ? IT_ID_HUD_ONLY : IT_ID;
+  const DWORD *it_align = hud_only ? IT_ALIGN_HUD : IT_ALIGN;
 
   memset(len, 0, sizeof len);
   if (g_set.dim_tbt_mode == 0) {
@@ -1177,23 +1213,24 @@ static int q_tbt(const char *dist, const char *road, const DWORD *it_type, DWORD
   if (combined) {
     if (g_set.hud_short_text) format_hud_text(both, sizeof both, dist, road);
     else fmt(both, sizeof both, "%s%s%s", dist, (dist[0] && road[0]) ? " " : "", road);
-    len[NAME_BOTH] = utf8_to_u16(names16[NAME_BOTH], 180, both);
+    int slot = hud_only ? 0 : NAME_BOTH;
+    len[slot] = utf8_to_u16(names16[slot], 180, both);
   }
 
   a[w++] = q_funcid(0x0004u);
   a[w++] = 1;
   a[w++] = 1;
   a[w++] = 1;
-  a[w++] = ITEMS;
+  a[w++] = hud_only ? ITEMS_HUD_ONLY : ITEMS;
   a[w++] = 1;
-  for (i = 0; i < 16; i++) a[w++] = IT_ID[i];
+  for (i = 0; i < 16; i++) a[w++] = it_id[i];
   for (i = 0; i < 16; i++) a[w++] = it_type[i];
-  for (i = 0; i < 16; i++) a[w++] = IT_ALIGN[i];
+  for (i = 0; i < 16; i++) a[w++] = it_align[i];
   for (i = 0; i < 16; i++) a[w++] = IT_TRUN[i];
   for (i = 0; i < 16; i++) a[w++] = 0;
   for (i = 0; i < 16; i++) a[w++] = (DWORD)len[i];
   for (i = 0; i < 16; i++) put_name(a, &w, names16[i], len[i]);
-  a[w++] = seq;
+  a[w++] = route;
   a[w++] = crossNo;
   a[w++] = 0xFFFFFFFF;
   a[w++] = ambNo;
@@ -1203,42 +1240,8 @@ static int q_tbt(const char *dist, const char *road, const DWORD *it_type, DWORD
 
 static const DWORD *q_arrow_types(void)   { return g_set.dim_tbt_mode == 1 ? IT_TYPE_HUD_ONLY    : IT_TYPE_ARROW; }
 static const DWORD *q_neutral_types(void) { return g_set.dim_tbt_mode == 1 ? IT_TYPE_HUD_NEUTRAL : IT_TYPE_NEUTRAL; }
-static int q_arrow(const char *dist, const char *road, DWORD seq)                  { return q_tbt(dist, road, q_arrow_types(), HUD_CROSS, HUD_AMB_ARROW, 1, seq); }
-static int q_far(const char *dist, const char *road, DWORD seq)                    { return q_tbt(dist, road, q_arrow_types(), HUD_CROSS, HUD_AMB_HIDE, 0, seq); }
-static int q_hide(const char *dist, const char *road, int combined, DWORD seq)     { return q_tbt(dist, road, q_arrow_types(), HUD_CROSS, HUD_AMB_HIDE, combined, seq); }
-static int q_neutral(const char *dist, const char *road, int combined)             { return q_tbt(dist, road, q_neutral_types(), 0xFFFFFFFFu, HUD_AMB_ARROW, combined, HUD_ROUTE); }
-
-static int  cm_kind, cm_near;
-static DWORD cm_seq;
-static char cm_dist[64], cm_road[176];
-
-static int q_commit_neutral(const char *dist, const char *road, int near)
-{
-  cm_kind = 0; cm_near = near;
-  fmt(cm_dist, sizeof cm_dist, "%s", dist);
-  fmt(cm_road, sizeof cm_road, "%s", road);
-  return q_neutral(dist, road, near);
-}
-static int q_commit_arrow(DWORD seq, const char *dist, const char *road, int near)
-{
-  cm_kind = 1; cm_seq = seq; cm_near = near;
-  fmt(cm_dist, sizeof cm_dist, "%s", dist);
-  fmt(cm_road, sizeof cm_road, "%s", road);
-  return near ? q_arrow(dist, road, seq) : q_far(dist, road, seq);
-}
-static int q_commit_hide(DWORD seq, const char *dist, const char *road, int near)
-{
-  cm_kind = 2; cm_seq = seq; cm_near = near;
-  fmt(cm_dist, sizeof cm_dist, "%s", dist);
-  fmt(cm_road, sizeof cm_road, "%s", road);
-  return q_hide(dist, road, near, seq);
-}
-static int q_resend_committed(void)
-{
-  if (cm_kind == 1) return cm_near ? q_arrow(cm_dist, cm_road, cm_seq) : q_far(cm_dist, cm_road, cm_seq);
-  if (cm_kind == 2) return q_hide(cm_dist, cm_road, cm_near, cm_seq);
-  return q_neutral(cm_dist, cm_road, cm_near);
-}
+static int q_arrow(const char *dist, const char *road, DWORD route, DWORD cross)    { return q_tbt(dist, road, q_arrow_types(), route, cross, HUD_AMB_ARROW, 1); }
+static int q_neutral(const char *dist, const char *road, int combined, DWORD route) { return q_tbt(dist, road, q_neutral_types(), route, 0xFFFFFFFFu, HUD_AMB_ARROW, combined); }
 
 static int q_deactivate(void)
 {
@@ -1258,72 +1261,90 @@ static int q_delete_route(DWORD seq)
   return q_inject(d, 2);
 }
 
-static void q_reap_upto(DWORD limit_exclusive)
+static int cb_draw(const arrow_look *l, unsigned route, unsigned cross)
 {
-  int n = 0, last_rv = 1;
-  DWORD first = q_reap_min;
-  while (q_reap_min < limit_exclusive) {
-    last_rv = q_delete_route(q_reap_min);
-    q_reap_min++;
-    n++;
-  }
-  if (n > 0) {
-    LOG("[hud] Queue [s%02d] reap %u..%u (%d) rv=%d",
-        q_slot, (u32)first, (u32)(q_reap_min - 1u), n, last_rv);
-  }
+  return q_guide(l->sym, l->rdir, l->cdir, l->cdsp, l->kl, l->lanes, route, cross);
 }
-
-#define HUD_SWITCH_MS   1800u
-#define HUD_REAP_MS     1200u
-#define HUD_REFRESH_MS   700u
-#define HUD_END_GRACE   3000u
-#define HUD_HEAL_MS    60000u
-#define HUD_RETRY_MS     400u
+static int cb_show(const char *dist, const char *road, unsigned route, unsigned cross)
+{
+  return q_arrow(dist, road, route, cross);
+}
+static int cb_words(const char *dist, const char *road, unsigned route)
+{
+  return q_neutral(dist, road, 1, route);
+}
+static int cb_clear(void) { return q_deactivate(); }
+static int cb_forget(unsigned route) { return q_delete_route(route); }
+static void cb_say(int detail, const char *line)
+{
+  log_line(detail ? AA_DETAIL : AA_INFO, "[hud] [s%02d] %s", q_slot, line);
+}
+static const arrow_out HUD_ARROWS = { cb_draw, cb_show, cb_words, cb_clear, cb_forget, cb_say };
 
 /* ============================================================================
  *  Persistent Queue HUD thread (Off / Queue / Q-Test)
  * ============================================================================ */
+static int hud_dist_limit_m(void)
+{
+  if (g_set.hud_dist_mode == 1) return 1000;
+  if (g_set.hud_dist_mode == 2) return 500;
+  if (g_set.hud_dist_mode == 3) return -1;
+  return 0;
+}
+
 static DWORD hud_thread(void *unused)
 {
   static ui_state u;
-  static char q_last_road[176], q_last_lanes[64], hud_preview[240];
-  int q_last_sign = -1, q_last_merge_side = -1, q_last_exit_angle = -1, q_last_dist_m = -1, q_last_short_text = -1, q_last_dim_tbt = -1;
-  int q_pending = 0, q_reap_armed = 0, q_end_pending = 0, q_need_guide = 0;
-  DWORD q_pend_seq = HUD_ROUTE, q_guide_at = 0, q_frame_at = 0, q_switch_at = 0;
-  DWORD q_reap_arg = 0, q_end_at = 0, q_last_guide_ok = 0, q_retry_at = 0;
+  int q_last_mode = 0, q_last_preload = -1, q_last_wait = -1, q_last_dist = -1;
+  char last_status[120];
   DWORD q_test_begin = 0;
-  int q_last_mode = 0;
   (void)unused;
+  last_status[0] = 0;
 
   for (u32 i = 0; ; i++, Sleep(200)) {
     int mode = g_set.hud_guidance;
+    int preload = g_set.hud_preload != 0;
+    int dist_mode = g_set.hud_dist_mode;
+    DWORD wait_ms = (g_set.hud_switch_ms >= 1000 && g_set.hud_switch_ms <= 4000) ? (DWORD)g_set.hud_switch_ms : 2400u;
     if (closing) mode = 0;
 
-    if (mode != q_last_mode) {
-      if (q_active && q_ready) {
-        q_deactivate();
-        q_reap_upto(q_seq_hwm + 1u);
-        q_active = 0;
-        q_last_sign = -1; q_last_merge_side = -1; q_last_exit_angle = -1; q_last_dist_m = -1;
-        q_last_road[0] = q_last_lanes[0] = 0;
-        q_pending = 0; q_reap_armed = 0; q_end_pending = 0; q_need_guide = 0;
-        cm_dist[0] = cm_road[0] = 0;
-        LOG("[hud] Queue [s%02d] deactivated (mode %d -> %d)", q_slot, q_last_mode, mode);
+    if (mode != q_last_mode || preload != q_last_preload || (int)wait_ms != q_last_wait || dist_mode != q_last_dist) {
+      if (mode != q_last_mode) {
+        if (q_ready && !q_tripped) {
+          arrows_drop(&HUD_ARROWS);
+          q_active = 0;
+        }
+        if (mode == 1) {
+          q_test_begin = GetTickCount();
+          set_status("Q-Test: discovering slot...");
+          LOG("[hud] Q-Test started");
+        } else if (mode == 2) {
+          if (q_slot >= 0) set_status("Queue [s%02d]: waiting for route", q_slot);
+          else set_status("Queue: discovering slot...");
+        } else {
+          status_line[0] = 0;
+        }
+        last_status[0] = 0;
       }
-      if (mode == 1) {
-        q_test_begin = GetTickCount();
-        set_status("Q-Test: discovering slot...");
-        LOG("[hud] Q-Test started");
-      } else if (mode == 2) {
-        if (q_slot >= 0) set_status("Queue [s%02d]: waiting for route", q_slot);
-        else set_status("Queue: discovering slot...");
-      } else {
-        status_line[0] = 0;
-      }
+      LOG("[hud] mode %d -> %d, preload=%d, wait=%u ms, dist_mode=%d", q_last_mode, mode, preload, (u32)wait_ms, dist_mode);
       q_last_mode = mode;
+      q_last_preload = preload;
+      q_last_wait = (int)wait_ms;
+      q_last_dist = dist_mode;
     }
 
     if (mode != 1 && mode != 2) continue;
+
+    if (q_tripped) {
+      char pst[120];
+      if (q_slot >= 0) fmt(pst, sizeof pst, "Queue [s%02d]: paused (no reply)", q_slot);
+      else fmt(pst, sizeof pst, "Queue: paused (no reply)");
+      if (!str_eq(pst, last_status)) {
+        fmt(last_status, sizeof last_status, "%s", pst);
+        set_status("%s", pst);
+      }
+      continue;
+    }
 
     if (q_hud_kind < 0 && i % 10 == 0) {
       int missing = 0;
@@ -1335,164 +1356,99 @@ static DWORD hud_thread(void *unused)
     }
     if (!q_open()) { Sleep(1500); continue; }
 
-    int want = 0, sign = 0, merge_side = 0, exit_angle = 0;
+    int want = 0, sign = 0, merge_side = 0, exit_angle = 0, phone = 0;
     const char *dist_s = "", *road_s = "", *lanes_s = "";
     DWORD now = GetTickCount();
 
     if (mode == 2) {
       session_ui(&u);
+      phone = (u.stage == AA_RUNNING);
       sign = (u.sign > 0 && u.sign < AA_SIGNS) ? u.sign : 0;
-      want = (u.stage == AA_RUNNING && u.guiding && sign);
+      want = (phone && u.guiding && sign);
       merge_side = u.merge_side;
       exit_angle = u.exit_angle;
       dist_s = u.distance;
       road_s = u.turn;
-      lanes_s = u.lanes;
+      lanes_s = g_set.hud_lanes ? u.lanes : "";
     } else {
       DWORD elapsed = (now - q_test_begin) % 24000u;
+      phone = 1;
       if (elapsed < 12000u) {
         sign = AA_SIGN_RIGHT;
         dist_s = "300 m";
         road_s = "Right Turn Test";
-        lanes_s = "1 F";
+        lanes_s = g_set.hud_lanes ? "1 F" : "";
       } else {
         sign = AA_SIGN_LEFT;
         dist_s = "150 m";
         road_s = "Left Turn Test";
-        lanes_s = "E 1";
+        lanes_s = g_set.hud_lanes ? "E 1" : "";
       }
       merge_side = 0;
       exit_angle = 0;
       want = 1;
     }
 
-    if (!want) {
-      if (q_active) {
-        if (!q_end_pending) { q_end_pending = 1; q_end_at = now; }
-        else if (now - q_end_at >= HUD_END_GRACE) {
-          q_deactivate();
-          q_reap_upto(q_seq_hwm + 1u);
-          q_active = 0;
-          q_last_sign = -1; q_last_merge_side = -1; q_last_exit_angle = -1; q_last_dist_m = -1;
-          q_last_road[0] = q_last_lanes[0] = 0;
-          q_pending = 0; q_reap_armed = 0; q_end_pending = 0; q_need_guide = 0;
-          cm_dist[0] = cm_road[0] = 0;
-          LOG("[hud] Queue [s%02d]: guidance ended, deactivated", q_slot);
-          set_status("Queue [s%02d]: waiting for route", q_slot);
-        }
-      }
-      continue;
-    }
-    q_end_pending = 0;
-
-    if (!g_set.hud_lanes) lanes_s = "";
-    int dist_m = parse_dist_m(dist_s);
-    int short_text = g_set.hud_short_text != 0;
-    int dim_tbt = g_set.dim_tbt_mode;
-    int text_changed = !str_eq(dist_s, cm_dist) || !str_eq(road_s, cm_road) || short_text != q_last_short_text || dim_tbt != q_last_dim_tbt;
-    int near = 1;                                      /* show HUD arrow at all distances on IHU 3.0 */
-
-    if (q_reap_armed && now - q_switch_at >= HUD_REAP_MS) {
-      q_reap_upto(q_reap_arg);
-      q_reap_armed = 0;
-    }
-
-    int maneuver_changed = !q_active ||
-                           sign != q_last_sign ||
-                           merge_side != q_last_merge_side ||
-                           exit_angle != q_last_exit_angle ||
-                           !str_eq(road_s, q_last_road) ||
-                           !str_eq(lanes_s, q_last_lanes) ||
-                           (dist_m >= 0 && q_last_dist_m >= 0 && dist_m > q_last_dist_m + 50);
-    int heal_due = q_active && cm_kind == 1 && !q_pending && !q_need_guide && (now - q_last_guide_ok >= HUD_HEAL_MS);
-    int retry_due = q_need_guide && (now - q_retry_at >= HUD_RETRY_MS);
-
-    if (maneuver_changed || heal_due || retry_due) {
+    int dlim = (mode == 2) ? hud_dist_limit_m() : 0;
+    arrow_in in;
+    memset(&in, 0, sizeof in);
+    in.now = now;
+    in.wait = wait_ms;
+    in.ahead = preload && dlim >= 0;
+    in.phone = phone;
+    in.guiding = want;
+    in.sign = sign;
+    in.side = merge_side;
+    in.angle = exit_angle;
+    in.dist_m = parse_dist_m(dist_s);
+    in.dist_limit = dlim;
+    in.straight = (sign == AA_SIGN_STRAIGHT);
+    in.style = (g_set.hud_short_text != 0) | (g_set.dim_tbt_mode << 1);
+    in.dist = dist_s;
+    in.road = road_s;
+    if (want) {
       DWORD sym = 1u, rdir = 0u, cdir = 0u, cdsp = 0u, kl = 0u;
-      int new_turning = map_dir(sign, merge_side, exit_angle, &sym, &rdir, &cdir, &cdsp, &kl);
-      int just_entered = 0;
-      const char *tag = maneuver_changed ? (new_turning ? "" : " [straight]")
-                      : retry_due ? " [retry]" : " [heal]";
-      if (short_text) format_hud_text(hud_preview, sizeof hud_preview, dist_s, road_s);
-      else fmt(hud_preview, sizeof hud_preview, "%s%s%s", dist_s, (dist_s[0] && road_s[0]) ? " " : "", road_s);
-      LOG("[hud] %s [s%02d] maneuver %d (mside=%d) -> sym=%u rdir=%u cdir=%u cdsp=%u kl=%u exit=%d lanes=\"%s\"; \"%s\"%s",
-          mode == 1 ? "Q-Test" : "Queue", q_slot, sign, merge_side,
-          (u32)sym, (u32)rdir, (u32)cdir, (u32)cdsp, (u32)kl, exit_angle,
-          lanes_s, hud_preview, tag);
-
-      if (!q_active) {
-        int rv = q_commit_neutral(dist_s, road_s, near);
-        LOG("[hud] %s [s%02d] enter neutral rv=%d", mode == 1 ? "Q-Test" : "Queue", q_slot, rv);
-        if (!rv) {
-          q_need_guide = 1; q_retry_at = now;
-          continue;
-        }
-        q_active = 1; just_entered = 1;
-        if (mode == 1) set_status("Q-Test [s%02d]: neutral...", q_slot);
-        else set_status("Queue [s%02d]: active (neutral)", q_slot);
-      }
-
-      if (new_turning) {
-        q_pend_seq = ++q_seq_hwm;
-        log_flush();
-        int rv = q_guide(sym, rdir, cdir, cdsp, kl, lanes_s, q_pend_seq);
-        LOG("[hud] %s [s%02d] guide seq=%u rv=%d", mode == 1 ? "Q-Test" : "Queue", q_slot, (u32)q_pend_seq, rv);
-        if (rv) {
-          q_pending = 1; q_need_guide = 0; q_guide_at = q_frame_at = now;
-          if (mode == 1) set_status("Q-Test [s%02d]: rendering %s...", q_slot, sign == AA_SIGN_RIGHT ? "RIGHT" : "LEFT");
-          else set_status("Queue [s%02d]: rendering (seq=%u)", q_slot, (u32)q_pend_seq);
-        } else {
-          q_pending = 0; q_need_guide = 1; q_retry_at = now;
-        }
-      } else {
-        if (!just_entered) {
-          if (cm_kind != 0) q_commit_hide(cm_seq, dist_s, road_s, near);
-          else              q_commit_neutral(dist_s, road_s, near);
-        }
-        q_pending = 0; q_need_guide = 0; q_frame_at = now;
-      }
-
-      if (maneuver_changed) {
-        q_last_sign = sign;
-        q_last_merge_side = merge_side;
-        q_last_exit_angle = exit_angle;
-        fmt(q_last_road, sizeof q_last_road, "%s", road_s);
-        fmt(q_last_lanes, sizeof q_last_lanes, "%s", lanes_s);
-        q_last_dist_m = dist_m;
-      }
-    } else if (q_pending) {
-      DWORD switch_ms = (g_set.hud_switch_ms >= 1000 && g_set.hud_switch_ms <= 4000) ? (DWORD)g_set.hud_switch_ms : HUD_SWITCH_MS;
-      if (now - q_guide_at >= switch_ms) {
-        log_flush();
-        int rv = q_commit_arrow(q_pend_seq, dist_s, road_s, near);
-        LOG("[hud] %s [s%02d] switch seq=%u rv=%d", mode == 1 ? "Q-Test" : "Queue", q_slot, (u32)q_pend_seq, rv);
-        if (rv) {
-          q_reap_armed = 1; q_reap_arg = q_pend_seq; q_switch_at = now;
-          q_pending = 0; q_frame_at = now; q_last_guide_ok = now;
-          if (mode == 1) set_status("Q-Test [s%02d]: showing %s %s", q_slot, sign == AA_SIGN_RIGHT ? "RIGHT" : "LEFT", dist_s);
-          else set_status("Queue [s%02d]: active (seq=%u)", q_slot, (u32)q_pend_seq);
-        } else {
-          q_frame_at = now;
-        }
-      } else if (now - q_frame_at >= HUD_REFRESH_MS) {
-        q_resend_committed();
-        q_frame_at = now;
-      }
-    } else if (cm_kind == 1) {
-      if (q_reap_armed || text_changed || now - q_frame_at >= HUD_REFRESH_MS) {
-        q_commit_arrow(cm_seq, dist_s, road_s, near); q_frame_at = now;
-      }
-    } else if (cm_kind == 2) {
-      if (text_changed || now - q_frame_at >= HUD_REFRESH_MS) {
-        q_commit_hide(cm_seq, dist_s, road_s, near); q_frame_at = now;
-      }
-    } else if (text_changed || now - q_frame_at >= HUD_REFRESH_MS) {
-      q_commit_neutral(dist_s, road_s, near); q_frame_at = now;
+      in.has_arrow = map_dir(sign, merge_side, exit_angle, &sym, &rdir, &cdir, &cdsp, &kl);
+      in.look.sym = sym;
+      in.look.rdir = rdir;
+      in.look.cdir = cdir;
+      in.look.cdsp = cdsp;
+      in.look.kl = kl;
+      fmt(in.look.lanes, sizeof in.look.lanes, "%s", lanes_s);
     }
 
-    q_last_short_text = short_text;
-    q_last_dim_tbt = dim_tbt;
-    if (dist_m >= 0) q_last_dist_m = dist_m;
+    arrows_tick(&HUD_ARROWS, &in);
+    int act = arrows_active();
+    int kept = arrows_kept();
+    int busy = arrows_drawing();
+    q_active = act != 0;
+
+    char st[120];
+    if (mode == 1) {
+      const char *dir = sign == AA_SIGN_RIGHT ? "RIGHT" : "LEFT";
+      if (preload && kept < ARROWS) fmt(st, sizeof st, "Q-Test [s%02d]: %s %s (%d/7)", q_slot, dir, dist_s, kept);
+      else fmt(st, sizeof st, "Q-Test [s%02d]: showing %s %s", q_slot, dir, dist_s);
+    } else if (act == 2) {
+      if (preload) fmt(st, sizeof st, "Queue [s%02d]: active (%d/7)", q_slot, kept);
+      else fmt(st, sizeof st, "Queue [s%02d]: active", q_slot);
+    } else if (act == 1) {
+      fmt(st, sizeof st, "Queue [s%02d]: active (words)", q_slot);
+    } else if (want && dlim < 0) {
+      fmt(st, sizeof st, "Queue [s%02d]: muted (Never)", q_slot);
+    } else if (want && dlim > 0) {
+      if (dlim >= 1000 && dlim % 1000 == 0) fmt(st, sizeof st, "Queue [s%02d]: waiting (>%d km)", q_slot, dlim / 1000);
+      else fmt(st, sizeof st, "Queue [s%02d]: waiting (>%d m)", q_slot, dlim);
+    } else if (preload && kept == ARROWS) {
+      fmt(st, sizeof st, "Queue [s%02d]: ready (%d/7)", q_slot, kept);
+    } else if (preload && (busy || kept > 0)) {
+      fmt(st, sizeof st, "Queue [s%02d]: warming (%d/7)", q_slot, kept);
+    } else {
+      fmt(st, sizeof st, "Queue [s%02d]: waiting for route", q_slot);
+    }
+    if (!str_eq(st, last_status)) {
+      fmt(last_status, sizeof last_status, "%s", st);
+      set_status("%s", st);
+    }
   }
   return 0;
 }
@@ -1508,7 +1464,10 @@ void hud_start(void)
 void hud_end(void)
 {
   closing = 1;
-  if (q_active && q_ready) { q_deactivate(); q_active = 0; }
+  if (q_ready && !q_tripped) {
+    if (q_active) { q_deactivate(); q_active = 0; }
+    q_delete_route(ARROW_STORE + 0xFFFFu);
+  }
 }
 
 void hud_status(char *to, int cap)
@@ -1534,11 +1493,12 @@ void hud_diag(char *to, int cap)
   o += fmt(to + o, cap - o, "fitted=%d missing=%d DIMManager_pid=%x\r\n", k, missing, pid);
   o += fmt(to + o, cap - o, "q_ready=%d q_active=%d q_slot=%d q_ebid=%d reg_slot=%d passive_slot=%d\r\n",
            q_ready, q_active, q_slot, q_ebid, q_reg_slot, q_passive_slot);
-  o += fmt(to + o, cap - o, "q_hud_kind=%d q_hud_stt=%d q_dim_size=%d q_dim_conn=%d q_seq=%u\r\n",
-           q_hud_kind, q_hud_stt, q_dim_size, q_dim_conn, (u32)q_seq_hwm);
+  o += fmt(to + o, cap - o, "q_hud_kind=%d q_hud_stt=%d q_dim_size=%d q_dim_conn=%d\r\n",
+           q_hud_kind, q_hud_stt, q_dim_size, q_dim_conn);
   o += fmt(to + o, cap - o, "q_slots_mask=%x_%08x q_slot_bad=%x_%08x\r\n",
            (u32)(q_slots_mask >> 32), (u32)q_slots_mask, (u32)(q_slot_bad >> 32), (u32)q_slot_bad);
-  o += fmt(to + o, cap - o, "cm_kind=%d cm_seq=%u\r\n", cm_kind, (u32)cm_seq);
+  o += fmt(to + o, cap - o, "arrows_active=%d arrows_kept=%d hud_preload=%d hud_dist_mode=%d q_tripped=%d q_no_wake_streak=%d\r\n",
+           arrows_active(), arrows_kept(), g_set.hud_preload, g_set.hud_dist_mode, q_tripped, q_no_wake_streak);
   to[o < cap ? o : cap - 1] = 0;
 }
 
